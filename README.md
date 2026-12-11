@@ -61,7 +61,3 @@ Xem hướng dẫn chi tiết từng bước (dùng tên miền riêng của b�
 bash ~/mi50_ai_local_share_github/scripts/04_setup_cloudflare_tunnel.sh
 ```
 
----
-
-## 5. Đưa dự án lên GitHub (Chia sẻ công khai)
-Xem hướng dẫn từng bước tại [GITHUB_UPLOAD_GUIDE.md](GITHUB_UPLOAD_GUIDE.md) hoặc double-click `PUSH_TO_GITHUB.bat` trên Windows (tự kiểm tra file sạch, `git init`, `git commit`, `git push`).

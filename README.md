@@ -29,7 +29,8 @@ flowchart LR
      - `auto`: Vừa 1 card chạy 1 card, model lớn tự chia đa card.
      - `equal`: Chia đều 100% tải (`50:50` / `33:33:33` / `25:25:25:25`).
      - `manual`: Nhập tay chọn card (`1`, `1,2`, `1,3`, `1,2,3`) và nhập tay tỷ lệ `--tensor-split` (ví dụ `50,50` hoặc `40,30,30`).
-   - **Context Window (`8K`–`256K` / Auto), Out `max_tokens`, Split Mode (`layer`/`row`), Cache Reuse (`256`), Test Run nhanh AI & đo `tok/s` trực tiếp**.
+   - **Context Window (`8K`–`256K` / Auto), Out `max_tokens`, Split Mode (`layer`), Cache Reuse (`512`), FlashAttention (`-fa on`), `HIP_FORCE_DEV_KERNARG=1`, `-DGGML_HIP_GRAPHS=ON`, Test Run nhanh AI & đo `tok/s` trực tiếp**.
+   - **Quản lý API Key & Token Ledger bằng Go (`~/.mi50_api_tokens.txt`):** Tạo danh sách API Key con kèm **Tên ghi chú** & **Giới hạn Token**, Go tự động đếm `Input / Cache / Output` token trên luồng SSE/JSON, khóa `429`/`403` khi hết hạn mức hoặc bị khóa, tải xuống file `.txt`, và **phân quyền cứng Admin (chọn/bật/tắt model) vs Tài khoản con (chỉ dùng AI & xem token)**.
    - **Giám sát card MI50 & Làm mát Main X99:** Hiển thị VRAM, Edge/Junction/HBM2 °C, `Watt / Cap W`, tốc độ khe PCIe; cho phép đổi chế độ quạt X99 (`auto` / `cool` / `quiet` / `manual %`) và đặt trần công suất (`120W` / `150W` / `170W` / `190W`) ngay trên Web.
 2. **Chọn mô hình chạy mặc định khi mở máy (`autostart`):** Lưu tại `~/.mi50_default_model.json`, tự nạp ngay sau khi máy khởi động xong.
 3. **Cập nhật qua Windows bằng SSH:** Dùng `windows_deploy/DEPLOY_TO_UBUNTU.bat` và `windows_deploy/UPDATE_NHANH.bat` (chỉ đẩy file thay đổi, tự `go build` khi `go_gateway/` thay đổi và restart đúng dịch vụ).
@@ -61,3 +62,19 @@ Xem hướng dẫn chi tiết từng bước (dùng tên miền riêng của b�
 bash ~/mi50_ai_local_share_github/scripts/04_setup_cloudflare_tunnel.sh
 ```
 
+---
+
+## 5. Đưa dự án lên GitHub (Chia sẻ công khai)
+Thư mục `mi50_ai_local_share_github` và tệp nén `mi50_ai_local_share_github.zip` đã được lọc sạch thông tin cá nhân/IP nội bộ (`config.local.json`, `.env`, `.mi50_api_tokens.txt` đã nằm trong `.gitignore`).
+
+Để đẩy lên GitHub:
+```bash
+cd mi50_ai_local_share_github
+git init
+git branch -M main
+git add .
+git commit -m "MI50 AI Local Go+Python Gateway with Token Ledger & Auto-VRAM"
+git remote add origin https://github.com/<USERNAME>/<REPO>.git
+git push -u origin main
+```
+Hoặc kéo thả trực tiếp các file bên trong `mi50_ai_local_share_github` (hoặc giải nén `mi50_ai_local_share_github.zip`) lên giao diện **Upload files** của repository GitHub.

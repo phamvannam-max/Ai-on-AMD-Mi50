@@ -61,7 +61,7 @@ if [ -d "build" ] && ! grep -q "GGML_HIP:BOOL=ON" build/CMakeCache.txt 2>/dev/nu
   rm -rf build
 fi
 HIPCXX="$(hipconfig -l)/clang" HIP_PATH="$(hipconfig -R)" cmake -S . -B build \
-  -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx906 -DCMAKE_BUILD_TYPE=Release
+  -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx906 -DGGML_HIP_GRAPHS=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release -j "$(nproc)" --target llama-server llama-cli
 
 echo "[5/5] Mo cong mang LAN 1234 & 8000 (neu bat ufw)..."

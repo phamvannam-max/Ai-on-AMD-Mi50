@@ -28,14 +28,19 @@
   .cm.r{color:#94a3b8;font-size:12px;font-style:italic;align-self:flex-start;}
   .cm.e{background:rgba(239,68,68,0.2);color:#fca5a5;align-self:flex-start;}
   .chip{display:inline-flex;align-items:center;gap:6px;background:#0b1220;border:1px solid var(--bd);border-radius:99px;padding:3px 10px;font-size:12px;}
+  table.toktbl{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;}
+  table.toktbl th,table.toktbl td{border-bottom:1px solid var(--bd);padding:7px 6px;text-align:left;vertical-align:middle;}
+  table.toktbl th{color:var(--mu);font-weight:700;}
 </style></head><body>
 <div class="wrap">
   <div class="card row" style="justify-content:space-between;">
     <div>
       <h1>MI50 AI Local Console (Go SSE + Python Hardware)</h1>
       <div style="font-size:13px;color:var(--mu);" id="sysInfo">Dang ket noi toi bo dieu khien phan cung...</div>
+      <div style="font-size:12px;color:#7dd3fc;margin-top:3px;" id="userReadonlyModel"></div>
     </div>
     <div class="row">
+      <span id="roleBadge" class="badge on">ADMIN</span>
       <span id="gwBadge" class="badge off">DANG TAI</span>
       <span id="authBadge" class="badge warn">LAN</span>
       <a id="logoutLink" href="/logout" style="display:none;"><button class="bs">Dang xuat</button></a>
@@ -45,7 +50,7 @@
   <div class="card">
     <h2>1. GPU MI50, Cong suat &amp; Lam mat Main X99</h2>
     <div id="gpuList" class="grid2">Chua co du lieu GPU...</div>
-    <div class="grid2" style="margin-top:12px;">
+    <div class="grid2 admin-only" style="margin-top:12px;">
       <div class="gpu">
         <div style="font-weight:700;font-size:13px;color:#38bdf8;margin-bottom:6px;">He lam mat Main X99 (nct6793 PWM)</div>
         <div id="fanInfoBox" style="font-size:12px;color:var(--mu);margin-bottom:8px;">Dang quet cam bien quat PWM...</div>
@@ -73,6 +78,51 @@
           <button class="bp" onclick="applyPowerCap()">Dat Cong suat</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div class="card" id="tokenCard">
+    <h2>Danh sach API Key, Ghi chu, Gioi han &amp; So Token da dung (.txt)</h2>
+    <div class="admin-only" style="background:#0b1220;border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px;">
+      <div class="grid2">
+        <div>
+          <label style="font-size:12px;color:var(--mu);display:block;margin-bottom:4px;">Ten ghi chu (vd: Ban A - DeepSeek Harness):</label>
+          <input id="tokNoteInp" placeholder="Nhap ten nguoi dung / ghi chu...">
+        </div>
+        <div>
+          <label style="font-size:12px;color:var(--mu);display:block;margin-bottom:4px;">Ten API tuy chon (de trong = tu tao sk-mi50-...):</label>
+          <input id="tokCustomInp" placeholder="sk-mi50-... (hoac ten key tuy chon)">
+        </div>
+        <div>
+          <label style="font-size:12px;color:var(--mu);display:block;margin-bottom:4px;">Gioi han tong Token (0 = Khong gioi han):</label>
+          <input id="tokLimitInp" type="number" min="0" value="0" placeholder="0 = Khong gioi han">
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px;justify-content:space-between;">
+        <div class="row">
+          <button class="bo" type="button" onclick="createTokenKey()">+ Tao API Key moi</button>
+          <button class="bp" type="button" onclick="window.open('/api/tokens/export.txt','_blank')">Tai file .txt</button>
+          <button class="bs" type="button" onclick="refreshTokens()">Lam moi</button>
+        </div>
+        <span style="font-size:12px;color:var(--mu);">File luu: <code id="tokFilePath">~/.mi50_api_tokens.txt</code></span>
+      </div>
+      <div id="tokStatusMsg" style="font-size:12px;color:#fbbf24;margin-top:6px;"></div>
+    </div>
+    <div style="overflow-x:auto;">
+      <table class="toktbl">
+        <thead>
+          <tr>
+            <th>API Key &amp; Link</th>
+            <th>Ten ghi chu</th>
+            <th>Input</th>
+            <th>Cache</th>
+            <th>Output</th>
+            <th>Tong / Gioi han</th>
+            <th>Trang thai</th>
+          </tr>
+        </thead>
+        <tbody id="tokTableBody"><tr><td colspan="7" style="color:var(--mu);">Dang tai du lieu token...</td></tr></tbody>
+      </table>
     </div>
   </div>
 
@@ -104,7 +154,7 @@
     </div>
   </div>
 
-  <div class="card">
+  <div class="card admin-only">
     <h2>3. Thu Muc Model, Context, Chia GPU (1,2,3 / Auto) &amp; Mac Dinh Mo May</h2>
     <div style="font-size:13px;margin-bottom:10px;line-height:1.7;background:#0b1220;padding:10px;border-radius:8px;border:1px solid var(--bd);">
       <b>Model dang chay:</b> <code id="activeModel">--</code><br>
@@ -204,6 +254,10 @@
         <span>- <b>Danh sach Models (/v1/models):</b> <code id="modelsApiUrl">...</code></span>
         <button class="bs" style="padding:3px 10px;font-size:12px;" onclick="copyTxt('modelsApiUrl')">Copy</button>
       </div>
+      <div class="row" id="guideChildKeyRow" style="display:none;">
+        <span>- <b>API Key cua ban:</b> <code id="guideApiKeyVal">...</code></span>
+        <button class="bs" style="padding:3px 10px;font-size:12px;" onclick="copyTxt('guideApiKeyVal')">Copy Key</button>
+      </div>
     </div>
     <div style="margin-top:10px;padding:10px;border-radius:8px;border:1px solid #38bdf8;background:#0b1220;font-size:13px;line-height:1.7;">
       <b style="color:#fde68a;">DeepSeek Harness Budget Check:</b> <span id="harnessCheck" style="color:#4ade80;">--</span>
@@ -285,7 +339,24 @@ async function refresh() {
     const ab = document.getElementById('authBadge');
     ab.innerText = gw.auth_enabled ? 'PUBLIC AUTH ON' : 'LAN OPEN';
     ab.className = 'badge ' + (gw.auth_enabled ? 'on' : 'warn');
-    document.getElementById('logoutLink').style.display = gw.auth_enabled ? 'inline-block' : 'none';
+    document.getElementById('logoutLink').style.display = (gw.auth_enabled || gw.role === 'user') ? 'inline-block' : 'none';
+    const isAdm = (gw.role || 'admin') === 'admin';
+    document.querySelectorAll('.admin-only').forEach(el => { el.style.display = isAdm ? '' : 'none'; });
+    const rb = document.getElementById('roleBadge');
+    if (rb) {
+      rb.className = 'badge ' + (isAdm ? 'on' : 'warn');
+      rb.innerText = isAdm ? 'ADMIN (DIEU PHOI MODEL)' : 'TAI KHOAN CON';
+    }
+    const gkRow = document.getElementById('guideChildKeyRow');
+    const gkVal = document.getElementById('guideApiKeyVal');
+    if (gkRow && gkVal && !isAdm && gw.api_key) {
+      gkRow.style.display = 'flex';
+      gkVal.innerText = gw.api_key;
+    } else if (gkRow) {
+      gkRow.style.display = 'none';
+    }
+    const roM = document.getElementById('userReadonlyModel');
+    if (roM) roM.innerText = st.active_model ? `Mo hinh dang chay: ${st.active_model} (${st.llama_status || 'unknown'})` : 'Chua co mo hinh nao dang chay';
     document.getElementById('sysInfo').innerText = `IP LAN: ${st.ip || '?'} | So card MI50: ${(st.gpus || []).length} | RAM trong: ${st.ram_free_gb || '?'} GB`;
     document.getElementById('directApiUrl').innerText = `http://${st.ip || '127.0.0.1'}:${(st.active_info && st.active_info.port) || 1234}/v1`;
 
@@ -432,6 +503,11 @@ async function chatSend(override) {
       body: JSON.stringify({model: 'local', messages: CH.hist.slice(-16), max_tokens: maxTok, stream: true, stream_options: {include_usage: true}})
     });
     if (r.status === 401) { window.location = '/login'; return; }
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status;
+      try { const j = await r.json(); msg = (j.error && j.error.message) || j.error || msg; } catch (_) {}
+      throw new Error(msg);
+    }
     const reader = r.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -472,8 +548,98 @@ async function chatSend(override) {
   const vb = document.getElementById('chVerdict');
   vb.className = 'badge on'; vb.innerText = 'TOT';
   document.getElementById('chStat').innerText = `${dtS.toFixed(1)}s | sinh ${tps} tok/s | doc ${pps} tok/s | Prefix Cache: ${cacheN}/${cacheTot} (${cachePct}%) | tokens: ${usage ? usage.prompt_tokens + '/' + usage.completion_tokens : '?'}`;
+  refreshTokens();
+}
+function fmtNum(n) { return Number(n || 0).toLocaleString('en-US'); }
+function copyRawStr(txt, msg) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => {
+      const el = document.getElementById('tokStatusMsg') || document.getElementById('cmdStatus');
+      if (el) el.innerText = '[OK] ' + (msg || 'Da copy!');
+    }).catch(() => {});
+  }
+}
+async function refreshTokens() {
+  try {
+    const d = await apiGet('/api/tokens');
+    const fp = document.getElementById('tokFilePath');
+    if (fp && d.ledger_file) fp.innerText = d.ledger_file;
+    const isAdm = (d.role || 'admin') === 'admin';
+    const tb = document.getElementById('tokTableBody');
+    const keys = d.keys || [];
+    if (!tb) return;
+    if (!keys.length) {
+      tb.innerHTML = '<tr><td colspan="7" style="color:var(--mu);">Chua co API Key con nao. Hay tao o khung tren.</td></tr>';
+      return;
+    }
+    tb.innerHTML = keys.map(e => {
+      const escK = String(e.key).replace(/'/g, "\\'");
+      const shareUrl = window.location.origin + '/?key=' + encodeURIComponent(e.key);
+      const escU = shareUrl.replace(/'/g, "\\'");
+      const limStr = e.token_limit > 0 ? fmtNum(e.token_limit) : 'Khong gioi han';
+      const overLim = e.token_limit > 0 && e.total_tokens >= e.token_limit;
+      const pctStr = e.token_limit > 0 ? (' (' + Math.min(100, Math.round(e.total_tokens / e.token_limit * 100)) + '%)') : '';
+      const stBadge = !e.enabled ? '<span class="badge off">KHOA</span>' : (overLim ? '<span class="badge off">HET HAN MUC</span>' : '<span class="badge on">HOAT DONG</span>');
+      const admBtns = isAdm
+        ? `<div class="row" style="gap:4px;margin-top:4px;">
+             <button class="bs" style="padding:3px 7px;font-size:11px;" onclick="editTokenLimit('${escK}',${e.token_limit})">Sua han</button>
+             <button class="bs" style="padding:3px 7px;font-size:11px;" onclick="toggleTokenKey('${escK}',${!e.enabled})">${e.enabled ? 'Khoa' : 'Mo'}</button>
+             <button class="bs" style="padding:3px 7px;font-size:11px;" onclick="resetTokenUsage('${escK}')">Reset 0</button>
+             <button class="bd" style="padding:3px 7px;font-size:11px;" onclick="deleteTokenKey('${escK}')">Xoa</button>
+           </div>`
+        : '';
+      return `<tr>
+        <td><code>${e.key}</code>
+          <div class="row" style="gap:4px;margin-top:4px;">
+            <button class="bs" style="padding:2px 6px;font-size:11px;" onclick="copyRawStr('${escK}','Da copy API Key')">Copy Key</button>
+            <button class="bp" style="padding:2px 6px;font-size:11px;" onclick="copyRawStr('${escU}','Da copy Link dang nhap cho nguoi dung')">Copy Link Gui</button>
+          </div>
+        </td>
+        <td><b>${e.note || ''}</b></td>
+        <td>${fmtNum(e.input_tokens)}</td>
+        <td style="color:#7dd3fc;">${fmtNum(e.cache_tokens)}</td>
+        <td style="color:#4ade80;">${fmtNum(e.output_tokens)}</td>
+        <td><b>${fmtNum(e.total_tokens)}</b> / ${limStr}${pctStr}</td>
+        <td>${stBadge}${admBtns}</td>
+      </tr>`;
+    }).join('');
+  } catch (_) {}
+}
+async function createTokenKey() {
+  const note = document.getElementById('tokNoteInp').value.trim();
+  const key = document.getElementById('tokCustomInp').value.trim();
+  const token_limit = parseInt(document.getElementById('tokLimitInp').value || '0', 10) || 0;
+  const d = await apiPost('/api/tokens/create', {key, note, token_limit});
+  document.getElementById('tokStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  if (d.ok) { document.getElementById('tokNoteInp').value=''; document.getElementById('tokCustomInp').value=''; }
+  refreshTokens();
+}
+async function editTokenLimit(key, curLim) {
+  const v = prompt('Nhap gioi han tong token moi (0 = Khong gioi han):', String(curLim || 0));
+  if (v === null) return;
+  const token_limit = Math.max(0, parseInt(v, 10) || 0);
+  const d = await apiPost('/api/tokens/update', {key, token_limit});
+  document.getElementById('tokStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  refreshTokens();
+}
+async function toggleTokenKey(key, enabled) {
+  const d = await apiPost('/api/tokens/update', {key, enabled});
+  document.getElementById('tokStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  refreshTokens();
+}
+async function resetTokenUsage(key) {
+  if (!confirm('Dat lai luong token da dung cua key nay ve 0?')) return;
+  const d = await apiPost('/api/tokens/update', {key, reset_usage: true});
+  document.getElementById('tokStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  refreshTokens();
+}
+async function deleteTokenKey(key) {
+  if (!confirm('Xoa API Key nay khoi he thong?')) return;
+  const d = await apiPost('/api/tokens/delete', {key});
+  document.getElementById('tokStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  refreshTokens();
 }
 document.getElementById('chInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend(); } });
 document.getElementById('chatMaxTokSel').addEventListener('change', updateHarnessYaml);
-refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+refresh(); refreshTokens(); setInterval(() => { if (!document.hidden) { refresh(); refreshTokens(); } }, 5000);
 </script></body></html>

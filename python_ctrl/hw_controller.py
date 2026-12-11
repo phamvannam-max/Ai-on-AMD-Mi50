@@ -511,6 +511,7 @@ def start_model(payload: dict) -> dict:
         "LD_LIBRARY_PATH": "/opt/rocm/lib:" + env.get("LD_LIBRARY_PATH", ""),
         "HSA_OVERRIDE_GFX_VERSION": "9.0.6",
         "HSA_ENABLE_SDMA": "0",
+        "HIP_FORCE_DEV_KERNARG": "1",
         "HIP_VISIBLE_DEVICES": hip_str,
         "ROCR_VISIBLE_DEVICES": hip_str,
     })

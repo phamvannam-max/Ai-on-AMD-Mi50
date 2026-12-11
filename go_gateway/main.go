@@ -36,9 +36,16 @@ type failState struct {
 	LockedUntil time.Time
 }
 
+type keySession struct {
+	Key string
+	Exp time.Time
+}
+
 var (
 	authCfg     authConfig
+	tokenLedger *TokenLedger
 	sessions    = map[string]time.Time{}
+	keySessions = map[string]keySession{}
 	failMap     = map[string]failState{}
 	authMu      sync.Mutex
 	llamaURL, _ = url.Parse("http://127.0.0.1:1234")
@@ -68,6 +75,12 @@ const loginHTML = `<!DOCTYPE html>
     __ERR__
   </form>
   <div class="hint">Thong tin dang nhap duoc cau hinh trong <code>~/.mi50_gateway_auth.env</code> tren may Ubuntu.</div>
+  <hr style="border:0;border-top:1px solid #334155;margin:16px 0;">
+  <div style="font-size:13px;font-weight:700;color:#fde68a;margin-bottom:6px;">Tai khoan con (Dang nhap bang API Key)</div>
+  <form method="POST" action="/login_key">
+    <input name="api_key" placeholder="Dan API Key (sk-mi50-...) de xem token &amp; su dung..." required>
+    <button type="submit" style="background:#16a34a;">Vao bang API Key</button>
+  </form>
 </div></body></html>`
 
 func loadAuthConfig() authConfig {
@@ -126,16 +139,49 @@ func newToken() string {
 	return hex.EncodeToString(b)
 }
 
-func isAuthed(r *http.Request) bool {
-	if !authCfg.Enabled {
-		return true
-	}
+func issueChildCookie(w http.ResponseWriter, apiKey string) {
+	tok := newToken()
+	authMu.Lock()
+	keySessions[tok] = keySession{Key: apiKey, Exp: time.Now().Add(7 * 24 * time.Hour)}
+	authMu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: "mi50_key_sess", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 7 * 86400})
+}
+
+func resolveAuth(r *http.Request) (string, string) {
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(authHdr, "Bearer ") {
 		tok := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
-		if tok != "" && (eqConst(tok, authCfg.APIKey) || eqConst(tok, authCfg.Pass)) {
-			return true
+		if tok != "" {
+			if authCfg.Enabled && (eqConst(tok, authCfg.APIKey) || eqConst(tok, authCfg.Pass)) {
+				return "admin", ""
+			}
+			if tokenLedger != nil {
+				if _, ok := tokenLedger.Get(tok); ok {
+					return "user", tok
+				}
+			}
+			if !authCfg.Enabled && !strings.HasPrefix(tok, "sk-mi50-") {
+				return "admin", ""
+			}
+			return "", ""
 		}
+	}
+	if ck, err := r.Cookie("mi50_key_sess"); err == nil && ck.Value != "" && tokenLedger != nil {
+		authMu.Lock()
+		ks, ok := keySessions[ck.Value]
+		if ok && time.Now().After(ks.Exp) {
+			delete(keySessions, ck.Value)
+			ok = false
+		}
+		authMu.Unlock()
+		if ok {
+			if _, exists := tokenLedger.Get(ks.Key); exists {
+				return "user", ks.Key
+			}
+		}
+	}
+	if !authCfg.Enabled {
+		return "admin", ""
 	}
 	if c, err := r.Cookie("mi50_session"); err == nil && c.Value != "" {
 		authMu.Lock()
@@ -145,9 +191,11 @@ func isAuthed(r *http.Request) bool {
 			ok = false
 		}
 		authMu.Unlock()
-		return ok
+		if ok {
+			return "admin", ""
+		}
 	}
-	return false
+	return "", ""
 }
 
 func setCORS(w http.ResponseWriter) {
@@ -179,8 +227,12 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
+		errHTML := ""
+		if r.URL.Query().Get("err") == "key" {
+			errHTML = `<div class="err">API Key khong hop le hoac da bi tam khoa!</div>`
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, strings.ReplaceAll(loginHTML, "__ERR__", ""))
+		_, _ = io.WriteString(w, strings.ReplaceAll(loginHTML, "__ERR__", errHTML))
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -288,6 +340,7 @@ func main() {
 	}
 
 	authCfg = loadAuthConfig()
+	tokenLedger = NewTokenLedger("")
 	indexBytes, err := webFS.ReadFile("web/index.html")
 	if err != nil {
 		log.Fatalf("embed index.html failed: %v", err)
@@ -307,7 +360,8 @@ func main() {
 		})
 	})
 	mux.HandleFunc("/api/gateway/info", func(w http.ResponseWriter, r *http.Request) {
-		if !isAuthed(r) {
+		role, ownerKey := resolveAuth(r)
+		if role == "" {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Unauthorized"})
 			return
 		}
@@ -316,11 +370,35 @@ func main() {
 			"engine":       "go+python",
 			"auth_enabled": authCfg.Enabled,
 			"auth_user":    authCfg.User,
+			"role":         role,
+			"api_key":      ownerKey,
 		})
 	})
 	mux.HandleFunc("/login", handleLogin)
+	mux.HandleFunc("/login_key", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		_ = r.ParseForm()
+		k := strings.TrimSpace(r.FormValue("api_key"))
+		if k != "" {
+			if e, ok := tokenLedger.Get(k); ok && e.Enabled {
+				issueChildCookie(w, e.Key)
+				http.Redirect(w, r, "/", http.StatusFound)
+				return
+			}
+		}
+		http.Redirect(w, r, "/login?err=key", http.StatusFound)
+	})
 	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		if ck, err := r.Cookie("mi50_key_sess"); err == nil && ck.Value != "" {
+			authMu.Lock()
+			delete(keySessions, ck.Value)
+			authMu.Unlock()
+		}
 		http.SetCookie(w, &http.Cookie{Name: "mi50_session", Value: "", Path: "/", MaxAge: -1})
+		http.SetCookie(w, &http.Cookie{Name: "mi50_key_sess", Value: "", Path: "/", MaxAge: -1})
 		http.Redirect(w, r, "/login", http.StatusFound)
 	})
 
@@ -330,8 +408,27 @@ func main() {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if !isAuthed(r) {
-			if strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/api/") {
+		p := strings.TrimRight(r.URL.Path, "/")
+		if p == "" {
+			p = "/"
+		}
+		if p == "/" {
+			if qk := strings.TrimSpace(r.URL.Query().Get("key")); qk != "" {
+				if e, ok := tokenLedger.Get(qk); ok && e.Enabled {
+					issueChildCookie(w, e.Key)
+					http.Redirect(w, r, "/", http.StatusFound)
+					return
+				}
+			}
+		}
+
+		role, ownerKey := resolveAuth(r)
+		if p == "/api/whoami" || p == "/api/tokens" || strings.HasPrefix(p, "/api/tokens/") {
+			handleLedgerAPI(w, r, tokenLedger, role, ownerKey)
+			return
+		}
+		if role == "" {
+			if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/") {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Unauthorized"})
 				return
 			}
@@ -339,12 +436,23 @@ func main() {
 			return
 		}
 
-		p := r.URL.Path
 		if strings.HasPrefix(p, "/v1/") {
-			llamaProxy.ServeHTTP(w, r)
+			if role == "user" {
+				if code, msg := tokenLedger.CheckAllowed(ownerKey); code != 0 {
+					writeJSON(w, code, map[string]any{"error": map[string]any{"message": msg, "type": "token_limit_or_disabled"}})
+					return
+				}
+			}
+			mw := newUsageMeterWriter(w, tokenLedger, ownerKey)
+			defer mw.Finish()
+			llamaProxy.ServeHTTP(mw, r)
 			return
 		}
 		if strings.HasPrefix(p, "/api/") {
+			if role == "user" && (p == "/api/command" || r.Method != http.MethodGet) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Tai khoan con khong co quyen chon mo hinh hoac dieu khien phan cung"})
+				return
+			}
 			ctrlProxy.ServeHTTP(w, r)
 			return
 		}

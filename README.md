@@ -64,17 +64,3 @@ bash ~/mi50_ai_local_share_github/scripts/04_setup_cloudflare_tunnel.sh
 
 ---
 
-## 5. Đưa dự án lên GitHub (Chia sẻ công khai)
-Thư mục `mi50_ai_local_share_github` và tệp nén `mi50_ai_local_share_github.zip` đã được lọc sạch thông tin cá nhân/IP nội bộ (`config.local.json`, `.env`, `.mi50_api_tokens.txt` đã nằm trong `.gitignore`).
-
-Để đẩy lên GitHub:
-```bash
-cd mi50_ai_local_share_github
-git init
-git branch -M main
-git add .
-git commit -m "MI50 AI Local Go+Python Gateway with Token Ledger & Auto-VRAM"
-git remote add origin https://github.com/<USERNAME>/<REPO>.git
-git push -u origin main
-```
-Hoặc kéo thả trực tiếp các file bên trong `mi50_ai_local_share_github` (hoặc giải nén `mi50_ai_local_share_github.zip`) lên giao diện **Upload files** của repository GitHub.

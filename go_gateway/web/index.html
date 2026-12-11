@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MI50 AI Local Console (Go + Python)</title>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--bd:#334155;--tx:#f1f5f9;--mu:#94a3b8;--ac:#38bdf8;--ok:#22c55e;--er:#ef4444;}
+  *{box-sizing:border-box;font-family:system-ui,sans-serif;}
+  body{margin:0;background:var(--bg);color:var(--tx);padding:18px;}
+  .wrap{max-width:1120px;margin:0 auto;display:grid;gap:14px;}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;}
+  h1{margin:0;font-size:20px;color:var(--ac);}
+  h2{margin:0 0 10px;font-size:15px;border-bottom:1px solid var(--bd);padding-bottom:6px;}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;}
+  .gpu{background:#0b1220;border:1px solid var(--bd);border-radius:10px;padding:12px;}
+  .bar{background:#1e293b;height:10px;border-radius:99px;overflow:hidden;margin:6px 0;}
+  .fill{height:100%;background:linear-gradient(90deg,#0ea5e9,#22c55e);}
+  input,select,textarea{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--bd);background:#0b1220;color:#fff;font-size:13px;}
+  button{padding:8px 13px;border:0;border-radius:8px;font-weight:600;cursor:pointer;font-size:13px;}
+  .bp{background:#0284c7;color:#fff;} .bd{background:#dc2626;color:#fff;} .bo{background:#16a34a;color:#fff;} .bs{background:#334155;color:#fff;}
+  .badge{padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700;}
+  .on{background:rgba(34,197,94,0.2);color:var(--ok);} .off{background:rgba(239,68,68,0.2);color:var(--er);}
+  .warn{background:rgba(251,191,36,0.2);color:#fbbf24;}
+  code{background:#0b1220;padding:2px 6px;border-radius:4px;color:#7dd3fc;}
+  .chlog{background:#0b1220;border:1px solid var(--bd);border-radius:8px;padding:10px;height:280px;overflow-y:auto;font-size:14px;display:flex;flex-direction:column;}
+  .cm{margin:5px 0;padding:8px 11px;border-radius:10px;white-space:pre-wrap;word-break:break-word;max-width:92%;line-height:1.45;}
+  .cm.u{background:#075985;align-self:flex-end;}
+  .cm.a{background:#1e293b;border:1px solid var(--bd);align-self:flex-start;}
+  .cm.r{color:#94a3b8;font-size:12px;font-style:italic;align-self:flex-start;}
+  .cm.e{background:rgba(239,68,68,0.2);color:#fca5a5;align-self:flex-start;}
+  .chip{display:inline-flex;align-items:center;gap:6px;background:#0b1220;border:1px solid var(--bd);border-radius:99px;padding:3px 10px;font-size:12px;}
+</style></head><body>
+<div class="wrap">
+  <div class="card row" style="justify-content:space-between;">
+    <div>
+      <h1>MI50 AI Local Console (Go SSE + Python Hardware)</h1>
+      <div style="font-size:13px;color:var(--mu);" id="sysInfo">Dang ket noi toi bo dieu khien phan cung...</div>
+    </div>
+    <div class="row">
+      <span id="gwBadge" class="badge off">DANG TAI</span>
+      <span id="authBadge" class="badge warn">LAN</span>
+      <a id="logoutLink" href="/logout" style="display:none;"><button class="bs">Dang xuat</button></a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>1. GPU MI50, Cong suat &amp; Lam mat Main X99</h2>
+    <div id="gpuList" class="grid2">Chua co du lieu GPU...</div>
+    <div class="grid2" style="margin-top:12px;">
+      <div class="gpu">
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;margin-bottom:6px;">He lam mat Main X99 (nct6793 PWM)</div>
+        <div id="fanInfoBox" style="font-size:12px;color:var(--mu);margin-bottom:8px;">Dang quet cam bien quat PWM...</div>
+        <div class="row">
+          <select id="fanModeSel" style="flex:1;" onchange="document.getElementById('fanManualPct').style.display=(this.value==='manual'?'block':'none')">
+            <option value="auto">Auto Curve (Edge/Junction/HBM2 + Don tai)</option>
+            <option value="cool">Lam mat manh (+12% san)</option>
+            <option value="quiet">Em ai (-8% san)</option>
+            <option value="manual">Co dinh % PWM thu cong</option>
+          </select>
+          <input id="fanManualPct" type="number" min="25" max="100" value="65" style="width:90px;display:none;" placeholder="%">
+          <button class="bp" onclick="applyFanCfg()">Ap dung Quat</button>
+        </div>
+      </div>
+      <div class="gpu">
+        <div style="font-weight:700;font-size:13px;color:#fbbf24;margin-bottom:6px;">Gioi han Cong suat MI50 (Tran VBIOS 190W)</div>
+        <div style="font-size:12px;color:var(--mu);margin-bottom:8px;">Ha cong suat neu nguon yeu hoac tản nhiet nong; he thong van tu ha 150W-&gt;120W khi qua nhiet.</div>
+        <div class="row">
+          <select id="powerCapSel" style="flex:1;">
+            <option value="190">190W / card (Chuan toi da VBIOS)</option>
+            <option value="170">170W / card (Can bang mat)</option>
+            <option value="150">150W / card (Tiet kiem dien)</option>
+            <option value="120">120W / card (Sieu mat / nguon nho)</option>
+          </select>
+          <button class="bp" onclick="applyPowerCap()">Dat Cong suat</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. Test Run Nhanh AI &amp; Do Toc Do Sinh Token (Go SSE)</h2>
+    <div class="row" style="margin-bottom:8px;font-size:13px;justify-content:space-between;">
+      <div class="row">
+        <span id="chVerdict" class="badge off">CHUA THU</span>
+        <span id="chStat" style="color:var(--mu);"></span>
+      </div>
+      <div class="row">
+        <span style="font-size:12px;color:var(--mu);">Out max_tokens:</span>
+        <select id="chatMaxTokSel" style="width:110px;padding:4px 8px;font-size:12px;">
+          <option value="2048">2048</option>
+          <option value="4096">4096</option>
+          <option value="8192" selected>8192</option>
+          <option value="16384">16384</option>
+          <option value="32768">32768</option>
+        </select>
+      </div>
+    </div>
+    <div id="chLog" class="chlog"></div>
+    <div class="row" style="margin-top:8px;align-items:stretch;">
+      <textarea id="chInput" rows="2" style="flex:1;min-width:200px;" placeholder="Nhap cau hoi thu AI... (Enter = gui, Shift+Enter = xuong dong)"></textarea>
+      <button class="bo" id="chSend" onclick="chatSend()">AI Run (SSE)</button>
+      <button class="bd" id="chStop" onclick="chatStop()" style="display:none;">Dung</button>
+      <button class="bp" onclick="chatQuick()">Test nhanh</button>
+      <button class="bs" onclick="chatClear()">Xoa</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. Thu Muc Model, Context, Chia GPU (1,2,3 / Auto) &amp; Mac Dinh Mo May</h2>
+    <div style="font-size:13px;margin-bottom:10px;line-height:1.7;background:#0b1220;padding:10px;border-radius:8px;border:1px solid var(--bd);">
+      <b>Model dang chay:</b> <code id="activeModel">--</code><br>
+      <b>VRAM thuc te:</b> <code id="vramActiveInfo">--</code><br>
+      <b>Mac dinh khi mo may:</b> <code id="defModelInfo">Chua dat</code>
+    </div>
+
+    <div class="gpu" style="margin-bottom:12px;">
+      <div style="font-size:13px;font-weight:700;color:#7dd3fc;margin-bottom:6px;">Thu muc quet file .gguf tren may Ubuntu:</div>
+      <div id="dirChips" class="row" style="margin-bottom:8px;"></div>
+      <div class="row">
+        <input id="newDirInput" type="text" style="flex:1;" placeholder="Nhap duong dan thu muc chua model (vd: /mnt/nvme/models)...">
+        <button class="bp" onclick="addModelDir()">Them thu muc &amp; Quet lai</button>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <label style="font-size:12px;color:var(--mu);">Chon Model (.gguf):</label>
+        <select id="modelSel" onchange="updateVramPreview()"></select>
+        <div class="row" style="margin-top:8px;">
+          <select id="ctxSel" style="flex:1;" onchange="updateVramPreview()">
+            <option value="auto" selected>Context: Auto theo VRAM (toi da 256K)</option>
+            <option value="262144">262144 (256K)</option>
+            <option value="196608">196608 (192K)</option>
+            <option value="131072">131072 (128K)</option>
+            <option value="98304">98304 (96K)</option>
+            <option value="65536">65536 (64K)</option>
+            <option value="49152">49152 (48K)</option>
+            <option value="32768">32768 (32K)</option>
+            <option value="16384">16384 (16K)</option>
+            <option value="8192">8192 (8K)</option>
+          </select>
+          <select id="kvSel" style="width:120px;" onchange="updateVramPreview()">
+            <option value="">KV: Auto</option>
+            <option value="q8_0">q8_0</option>
+            <option value="q4_0">q4_0</option>
+            <option value="f16">f16</option>
+          </select>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <select id="splitModeSel" style="flex:1;">
+            <option value="layer" selected>Split Mode: layer (mac dinh)</option>
+            <option value="row">Split Mode: row (nhanh hon khi co x4)</option>
+          </select>
+          <select id="cacheReuseSel" style="width:155px;">
+            <option value="512" selected>Cache Reuse: 512</option>
+            <option value="256">Cache Reuse: 256</option>
+            <option value="0">Cache Reuse: Tat</option>
+          </select>
+          <select id="faSel" style="width:145px;">
+            <option value="1" selected>FlashAttn: Bat (-fa)</option>
+            <option value="0">FlashAttn: Tat (f16)</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label style="font-size:12px;color:var(--mu);">Che do chon &amp; chia GPU MI50 (1, 2, 3 / Auto):</label>
+        <select id="gpuModeSel" onchange="onGpuModeChange()">
+          <option value="auto">Auto (Vua 1 card chay 1 card, model lon tu chia N card)</option>
+          <option value="equal">Chia deu tat ca card (50:50 | 33:33:33 | 25:25:25:25)</option>
+          <option value="manual">Nhap tay / Chon GPU 1, 2, 3 &amp; Ty le chia</option>
+        </select>
+        <div id="manualGpuBox" class="row" style="margin-top:8px;display:none;">
+          <input id="manualGpusInp" type="text" style="flex:1;" placeholder="Chon GPU (vd: 1 | 1,2 | 1,3 | 1,2,3)" oninput="updateVramPreview()">
+          <input id="manualSplitInp" type="text" style="flex:1;" placeholder="Ty le --tensor-split (vd: 50,50 | de trong=auto)" oninput="updateVramPreview()">
+        </div>
+        <div id="vramPlanInfo" style="margin-top:8px;font-size:12px;color:#7dd3fc;"></div>
+        <div class="row" style="margin-top:10px;">
+          <button class="bo" onclick="startSelectedModel()">Chay Model nay</button>
+          <button class="bd" onclick="stopServer()">Dung Server (Xa VRAM)</button>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button class="bp" onclick="setDefaultModel()">Luu Mac Dinh khi mo may</button>
+          <button class="bs" onclick="clearDefaultModel()">Tat Mac Dinh</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="cmdStatus" style="margin-top:10px;font-size:13px;color:#fbbf24;white-space:pre-wrap;"></div>
+    <pre id="srvLogBox" style="background:#020617;border:1px solid var(--bd);border-radius:8px;padding:10px;font-size:12px;max-height:170px;overflow:auto;color:#cbd5e1;margin-top:8px;white-space:pre-wrap;">Dang tai log...</pre>
+  </div>
+
+  <div class="card">
+    <h2>4. Link API Copy Nhanh &amp; Cau Hinh DeepSeek Harness</h2>
+    <div style="font-size:13px;line-height:1.9;">
+      <div class="row">
+        <span>- <b>API Base URL (Go Gateway / Cloudflare):</b> <code id="gwApiUrl">...</code></span>
+        <button class="bs" style="padding:3px 10px;font-size:12px;" onclick="copyTxt('gwApiUrl')">Copy</button>
+      </div>
+      <div class="row">
+        <span>- <b>API Base URL (Direct llama-server LAN :1234):</b> <code id="directApiUrl">...</code></span>
+        <button class="bs" style="padding:3px 10px;font-size:12px;" onclick="copyTxt('directApiUrl')">Copy</button>
+      </div>
+      <div class="row">
+        <span>- <b>Danh sach Models (/v1/models):</b> <code id="modelsApiUrl">...</code></span>
+        <button class="bs" style="padding:3px 10px;font-size:12px;" onclick="copyTxt('modelsApiUrl')">Copy</button>
+      </div>
+    </div>
+    <div style="margin-top:10px;padding:10px;border-radius:8px;border:1px solid #38bdf8;background:#0b1220;font-size:13px;line-height:1.7;">
+      <b style="color:#fde68a;">DeepSeek Harness Budget Check:</b> <span id="harnessCheck" style="color:#4ade80;">--</span>
+      <div class="row" style="justify-content:space-between;margin-top:6px;">
+        <span style="font-size:12px;color:#94a3b8;">YAML cho <code>~/.dsh/profiles/desktop/cordis.patch.yml</code>:</span>
+        <button class="bp" style="padding:4px 10px;font-size:12px;" onclick="copyTxt('harnessYaml')">Copy YAML</button>
+      </div>
+      <pre id="harnessYaml" style="background:#020617;border:1px solid var(--bd);border-radius:8px;padding:10px;font-size:12px;overflow:auto;color:#cbd5e1;margin:6px 0 0;white-space:pre;"></pre>
+    </div>
+  </div>
+</div>
+
+<script>
+let STATE = {gpus: [], models: [], model_dirs: [], active_info: {}, fan: {}};
+let CH = {hist: [], busy: false, ctrl: null};
+
+document.getElementById('gwApiUrl').innerText = window.location.origin + '/v1';
+document.getElementById('modelsApiUrl').innerText = window.location.origin + '/v1/models';
+
+function copyTxt(id) {
+  const el = document.getElementById(id);
+  if (!el || !navigator.clipboard) return;
+  navigator.clipboard.writeText(el.innerText || el.textContent || '').then(() => {
+    document.getElementById('cmdStatus').innerText = '[OK] Da copy vao clipboard!';
+  }).catch(() => {});
+}
+
+async function apiGet(url) {
+  const r = await fetch(url);
+  if (r.status === 401) { window.location = '/login'; throw new Error('401'); }
+  return await r.json();
+}
+
+async function apiPost(url, data) {
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)});
+  if (r.status === 401) { window.location = '/login'; throw new Error('401'); }
+  return await r.json();
+}
+
+function onGpuModeChange() {
+  const m = document.getElementById('gpuModeSel').value;
+  document.getElementById('manualGpuBox').style.display = (m === 'manual' ? 'flex' : 'none');
+  updateVramPreview();
+}
+
+function updateVramPreview() {
+  const mp = document.getElementById('modelSel').value;
+  const m = (STATE.models || []).find(x => x.path === mp);
+  const gm = document.getElementById('gpuModeSel').value;
+  const mg = document.getElementById('manualGpusInp').value.trim();
+  const ms = document.getElementById('manualSplitInp').value.trim();
+  const ctx = document.getElementById('ctxSel').value;
+  const kv = document.getElementById('kvSel').value;
+  const el = document.getElementById('vramPlanInfo');
+  if (!m) { el.innerText = 'Chua chon model.'; return; }
+  el.innerText = `Model: ${m.size_gb} GB | Auto goi y: Ctx ${m.auto_ctx || '?'} (${m.auto_kv || 'q8_0'}) ~ ${m.auto_est_vram_gb || '?'} GB | Mode: ${gm}${gm==='manual' ? ' ['+(mg||'all')+' / '+(ms||'auto split')+']' : ''}`;
+}
+
+function updateHarnessYaml() {
+  const ai = STATE.active_info || {};
+  const mName = STATE.active_model || 'local-model';
+  const cw = parseInt(ai.ctx_size || 65536, 10) || 65536;
+  const maxTok = parseInt(document.getElementById('chatMaxTokSel').value || '8192', 10) || 8192;
+  const diff = cw - maxTok - 65536;
+  const chk = document.getElementById('harnessCheck');
+  chk.style.color = diff > 0 ? '#4ade80' : '#fbbf24';
+  chk.innerText = `${cw} - ${maxTok} - 65536 = ${diff} (${diff > 0 ? 'Hop le cho compaction-basic' : 'Hay giam maxTokens hoac tang Context > ' + (maxTok + 65536)})`;
+  const url = window.location.origin + '/v1';
+  document.getElementById('harnessYaml').innerText = `model:\n  id: "${mName}"\n  provider: openai\n  api: openai-completions\n  baseUrl: "${url}"\n  apiKey: "YOUR_API_KEY_OR_ANY"\n  contextWindow: ${cw}\n  maxTokens: ${maxTok}\n  compat:\n    supportsDeveloperRole: false\n    maxTokensField: max_tokens`;
+}
+
+async function refresh() {
+  try {
+    const [st, gw] = await Promise.all([apiGet('/api/state'), apiGet('/api/gateway/info')]);
+    STATE = st;
+    const b = document.getElementById('gwBadge');
+    b.className = 'badge ' + (st.llama_status === 'ready' ? 'on' : 'warn');
+    b.innerText = 'MI50: ' + String(st.llama_status || 'stopped').toUpperCase();
+    const ab = document.getElementById('authBadge');
+    ab.innerText = gw.auth_enabled ? 'PUBLIC AUTH ON' : 'LAN OPEN';
+    ab.className = 'badge ' + (gw.auth_enabled ? 'on' : 'warn');
+    document.getElementById('logoutLink').style.display = gw.auth_enabled ? 'inline-block' : 'none';
+    document.getElementById('sysInfo').innerText = `IP LAN: ${st.ip || '?'} | So card MI50: ${(st.gpus || []).length} | RAM trong: ${st.ram_free_gb || '?'} GB`;
+    document.getElementById('directApiUrl').innerText = `http://${st.ip || '127.0.0.1'}:${(st.active_info && st.active_info.port) || 1234}/v1`;
+
+    const ai = st.active_info || {};
+    document.getElementById('activeModel').innerText = st.active_model ? `${st.active_model} | Ctx: ${ai.ctx_size} | KV: ${ai.kv_type} | GPU: ${ai.hip_gpus || 'all'} | Split: ${ai.tensor_split || 'auto'}` : 'Chua chay model nao';
+    const uG = (st.gpus || []).reduce((s, g) => s + (g.vram_used_mib || 0), 0) / 1024;
+    const tG = (st.gpus || []).reduce((s, g) => s + (g.vram_total_mib || 0), 0) / 1024;
+    document.getElementById('vramActiveInfo').innerText = tG ? `${uG.toFixed(2)} / ${tG.toFixed(2)} GB (${Math.round(uG/tG*100)}%)` : '--';
+
+    const dm = st.default_model || {};
+    document.getElementById('defModelInfo').innerText = (dm.enabled && dm.model_name)
+      ? `${dm.model_name} | Ctx: ${dm.ctx_size || 'Auto'} | GPU: ${dm.gpu_mode}${dm.manual_gpus ? ' ('+dm.manual_gpus+')' : ''}`
+      : 'Chua dat';
+
+    let gh = '';
+    (st.gpus || []).forEach((g, i) => {
+      const pct = g.vram_total_mib ? Math.round(g.vram_used_mib / g.vram_total_mib * 100) : 0;
+      gh += `<div class="gpu"><b>GPU ${i + 1} (index ${g.index} | ${g.bdf})</b> <span style="float:right;color:#94a3b8;font-size:12px;">${g.link}</span>
+        <div class="bar"><div class="fill" style="width:${pct}%"></div></div>
+        <div style="font-size:12px;line-height:1.6;">VRAM: <b>${(g.vram_used_mib/1024).toFixed(2)}/${(g.vram_total_mib/1024).toFixed(2)} GB</b> | Tai: <b>${g.gpu_busy}%</b><br>
+        Nhiet: Edge ${g.edge_c}°C / Junc ${g.junc_c}°C / HBM2 ${g.hbm_c}°C | <b>${g.power_w}W / Cap ${g.pcap_w || 190}W</b></div></div>`;
+    });
+    document.getElementById('gpuList').innerHTML = gh || 'Khong thay card MI50 (1002:66a1).';
+
+    const fan = st.fan || {};
+    const chTxt = (fan.channels || []).map(c => `${c.name}: ${c.pct}% (${c.rpm >= 0 ? c.rpm + ' RPM' : 'N/A'})`).join(' | ');
+    document.getElementById('fanInfoBox').innerText = `Che do: ${fan.mode || 'auto'} | ${chTxt || 'Chua co kenh PWM (hay nap modprobe nct6775)'}`;
+
+    const dc = document.getElementById('dirChips');
+    dc.innerHTML = (st.model_dirs || []).map(d => `<span class="chip"><code>${d}</code><button class="bd" style="padding:1px 6px;font-size:11px;" onclick="delModelDir('${d.replace(/'/g, "\\'")}')">x</button></span>`).join('');
+
+    const sel = document.getElementById('modelSel');
+    const ms = st.models || [];
+    const sig = ms.map(m => m.path).join('|');
+    if (sel.dataset.sig !== sig) {
+      const prev = sel.value;
+      sel.dataset.sig = sig;
+      sel.innerHTML = ms.map(m => `<option value="${m.path}">${m.name} (${m.size_gb} GB | Auto: ${Math.round((m.auto_ctx||0)/1024)}K)</option>`).join('');
+      if (prev && ms.some(x => x.path === prev)) sel.value = prev;
+      updateVramPreview();
+    }
+    document.getElementById('srvLogBox').innerText = st.logs || 'Chua co log.';
+    updateHarnessYaml();
+  } catch (e) {}
+}
+
+function collectModelPayload(type) {
+  const ctxVal = document.getElementById('ctxSel').value;
+  return {
+    type,
+    model_path: document.getElementById('modelSel').value,
+    ctx_size: ctxVal === 'auto' ? 0 : parseInt(ctxVal, 10),
+    kv_type: document.getElementById('kvSel').value,
+    split_mode: document.getElementById('splitModeSel').value,
+    cache_reuse: parseInt(document.getElementById('cacheReuseSel').value, 10),
+    flash_attn: (document.getElementById('faSel') ? document.getElementById('faSel').value !== '0' : true),
+    gpu_mode: document.getElementById('gpuModeSel').value,
+    manual_gpus: document.getElementById('manualGpusInp').value.trim(),
+    tensor_split: document.getElementById('manualSplitInp').value.trim(),
+    max_tokens: parseInt(document.getElementById('chatMaxTokSel').value, 10) || 8192
+  };
+}
+
+async function startSelectedModel() {
+  document.getElementById('cmdStatus').innerText = 'Dang nap model len MI50...';
+  const r = await apiPost('/api/command', collectModelPayload('start_model'));
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || JSON.stringify(r));
+  refresh();
+}
+async function stopServer() {
+  const r = await apiPost('/api/command', {type: 'stop_model'});
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+async function setDefaultModel() {
+  const r = await apiPost('/api/command', collectModelPayload('set_default_model'));
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+async function clearDefaultModel() {
+  const r = await apiPost('/api/command', {type: 'clear_default_model'});
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+async function addModelDir() {
+  const dir = document.getElementById('newDirInput').value.trim();
+  if (!dir) return;
+  const r = await apiPost('/api/command', {type: 'add_model_dir', path: dir});
+  document.getElementById('newDirInput').value = '';
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+async function delModelDir(dir) {
+  const r = await apiPost('/api/command', {type: 'remove_model_dir', path: dir});
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+async function applyFanCfg() {
+  const mode = document.getElementById('fanModeSel').value;
+  const pct = parseInt(document.getElementById('fanManualPct').value || '65', 10);
+  const r = await apiPost('/api/command', {type: 'set_fan_cfg', mode, manual_pct: pct});
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+async function applyPowerCap() {
+  const w = parseInt(document.getElementById('powerCapSel').value || '190', 10);
+  const r = await apiPost('/api/command', {type: 'set_power_cap', cap_w: w});
+  document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
+  refresh();
+}
+
+function chAdd(cls, txt) {
+  const log = document.getElementById('chLog');
+  const d = document.createElement('div');
+  d.className = 'cm ' + cls;
+  d.textContent = txt;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+  return d;
+}
+function chatStop() { if (CH.ctrl) CH.ctrl.abort(); }
+function chatClear() { if (!CH.busy) { CH.hist = []; document.getElementById('chLog').innerHTML = ''; } }
+function chatQuick() { if (!CH.busy) { chatClear(); chatSend('Tra loi ngan gon 1 cau: 15 nhan 15 bang bao nhieu?'); } }
+async function chatSend(override) {
+  if (CH.busy) return;
+  const inp = document.getElementById('chInput');
+  const txt = (override || inp.value).trim();
+  if (!txt) return;
+  if (!override) inp.value = '';
+  chAdd('u', txt);
+  CH.hist.push({role: 'user', content: txt});
+  CH.busy = true;
+  document.getElementById('chSend').disabled = true;
+  document.getElementById('chStop').style.display = 'inline-block';
+  const wait = chAdd('r', 'Dang stream qua Go SSE...');
+  const msgEl = chAdd('a', '');
+  const t0 = performance.now();
+  let ans = '', tim = null, usage = null, err = '';
+  CH.ctrl = new AbortController();
+  const maxTok = parseInt(document.getElementById('chatMaxTokSel').value || '8192', 10) || 8192;
+  try {
+    const r = await fetch('/v1/chat/completions', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, signal: CH.ctrl.signal,
+      body: JSON.stringify({model: 'local', messages: CH.hist.slice(-16), max_tokens: maxTok, stream: true, stream_options: {include_usage: true}})
+    });
+    if (r.status === 401) { window.location = '/login'; return; }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const rd = await reader.read();
+      if (rd.done) break;
+      buf += dec.decode(rd.value, {stream: true});
+      const lines = buf.split('\n'); buf = lines.pop();
+      for (const ln of lines) {
+        const s = ln.trim();
+        if (!s.startsWith('data:')) continue;
+        const p = s.slice(5).trim();
+        if (!p || p === '[DONE]') continue;
+        try {
+          const o = JSON.parse(p);
+          if (o.timings) tim = o.timings;
+          if (o.usage) usage = o.usage;
+          const dt = (o.choices && o.choices[0] && (o.choices[0].delta || o.choices[0].message)) || {};
+          if (dt.content) { ans += dt.content; msgEl.textContent = ans; }
+          if (o.error) err = o.error.message || JSON.stringify(o.error);
+        } catch (_) {}
+      }
+    }
+  } catch (e) { err = e.message; }
+  CH.busy = false;
+  document.getElementById('chSend').disabled = false;
+  document.getElementById('chStop').style.display = 'none';
+  wait.remove();
+  const dtS = (performance.now() - t0) / 1000;
+  if (err) { msgEl.remove(); chAdd('e', '[LOI] ' + err); return; }
+  CH.hist.push({role: 'assistant', content: ans});
+  const tps = (tim && tim.predicted_per_second) ? tim.predicted_per_second.toFixed(1) : '?';
+  const pps = (tim && tim.prompt_per_second) ? tim.prompt_per_second.toFixed(0) : '?';
+  const cacheN = (tim && typeof tim.cache_n === 'number') ? tim.cache_n : 0;
+  const promptNew = (tim && typeof tim.prompt_n === 'number') ? tim.prompt_n : (usage ? (usage.prompt_tokens || 0) : 0);
+  const cacheTot = cacheN + promptNew;
+  const cachePct = cacheTot > 0 ? Math.round((cacheN / cacheTot) * 100) : 0;
+  const vb = document.getElementById('chVerdict');
+  vb.className = 'badge on'; vb.innerText = 'TOT';
+  document.getElementById('chStat').innerText = `${dtS.toFixed(1)}s | sinh ${tps} tok/s | doc ${pps} tok/s | Prefix Cache: ${cacheN}/${cacheTot} (${cachePct}%) | tokens: ${usage ? usage.prompt_tokens + '/' + usage.completion_tokens : '?'}`;
+}
+document.getElementById('chInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend(); } });
+document.getElementById('chatMaxTokSel').addEventListener('change', updateHarnessYaml);
+refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+</script></body></html>

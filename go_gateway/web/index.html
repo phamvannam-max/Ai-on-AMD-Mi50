@@ -134,6 +134,8 @@
         <span id="chStat" style="color:var(--mu);"></span>
       </div>
       <div class="row">
+        <span style="font-size:12px;color:var(--mu);">API Key:</span>
+        <select id="chApiKeySel" style="width:185px;padding:4px 8px;font-size:12px;"><option value="">-- Chua co API Key (.txt) --</option></select>
         <span style="font-size:12px;color:var(--mu);">Out max_tokens:</span>
         <select id="chatMaxTokSel" style="width:110px;padding:4px 8px;font-size:12px;">
           <option value="2048">2048</option>
@@ -155,7 +157,11 @@
   </div>
 
   <div class="card admin-only">
-    <h2>3. Thu Muc Model, Context, Chia GPU (1,2,3 / Auto) &amp; Mac Dinh Mo May</h2>
+    <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+      <h2 style="margin:0;border:0;padding:0;">3. Mo Hinh, Thu Muc, Chia GPU (1,2,3 / Auto), Mac Dinh, Xoa &amp; Tai Model</h2>
+      <button id="btnToggleModels" class="bp" type="button" onclick="toggleSection('modelAreaBody','btnToggleModels','An khu vuc Mo hinh','Hien khu vuc Mo hinh')">Hien khu vuc Mo hinh</button>
+    </div>
+    <div id="modelAreaBody" style="display:none;">
     <div style="font-size:13px;margin-bottom:10px;line-height:1.7;background:#0b1220;padding:10px;border-radius:8px;border:1px solid var(--bd);">
       <b>Model dang chay:</b> <code id="activeModel">--</code><br>
       <b>VRAM thuc te:</b> <code id="vramActiveInfo">--</code><br>
@@ -163,11 +169,16 @@
     </div>
 
     <div class="gpu" style="margin-bottom:12px;">
-      <div style="font-size:13px;font-weight:700;color:#7dd3fc;margin-bottom:6px;">Thu muc quet file .gguf tren may Ubuntu:</div>
-      <div id="dirChips" class="row" style="margin-bottom:8px;"></div>
-      <div class="row">
-        <input id="newDirInput" type="text" style="flex:1;" placeholder="Nhap duong dan thu muc chua model (vd: /mnt/nvme/models)...">
-        <button class="bp" onclick="addModelDir()">Them thu muc &amp; Quet lai</button>
+      <div class="row" style="justify-content:space-between;">
+        <span style="font-size:13px;font-weight:700;color:#7dd3fc;">Thu muc quet file .gguf (An de tranh an nham xoa):</span>
+        <button id="btnToggleDirs" class="bs" type="button" style="padding:4px 10px;font-size:12px;" onclick="toggleSection('dirAreaBody','btnToggleDirs','An Thu muc','Hien Thu muc')">Hien Thu muc</button>
+      </div>
+      <div id="dirAreaBody" style="display:none;margin-top:8px;">
+        <div id="dirChips" class="row" style="margin-bottom:8px;"></div>
+        <div class="row">
+          <input id="newDirInput" type="text" style="flex:1;" placeholder="Nhap duong dan thu muc chua model (vd: /mnt/nvme/models)...">
+          <button class="bp" onclick="addModelDir()">Them thu muc &amp; Quet lai</button>
+        </div>
       </div>
     </div>
 
@@ -197,8 +208,8 @@
         </div>
         <div class="row" style="margin-top:8px;">
           <select id="splitModeSel" style="flex:1;">
-            <option value="layer" selected>Split Mode: layer (mac dinh)</option>
-            <option value="row">Split Mode: row (nhanh hon khi co x4)</option>
+            <option value="layer" selected>Split Mode: layer (mac dinh an toan)</option>
+            <option value="row">Split Mode: row (khong ho tro ROCm MI50)</option>
           </select>
           <select id="cacheReuseSel" style="width:155px;">
             <option value="512" selected>Cache Reuse: 512</option>
@@ -235,12 +246,130 @@
       </div>
     </div>
 
+    <div style="margin-top:12px;padding:10px;border-radius:8px;border:1px solid #ef4444;background:#0b1220;">
+      <div style="font-size:13px;font-weight:700;color:#f87171;margin-bottom:6px;">
+        Giao dien phu: Xoa Mo hinh trong may (An Xoa 5 lan + nhap "Xac nhan xoa")
+      </div>
+      <div class="row">
+        <select id="delModelSel" style="flex:1;min-width:220px;" onchange="resetDeleteCount()"></select>
+        <button id="btnDelModelStep" class="bd" type="button" onclick="stepDeleteModel()">Xoa Mo hinh nay (0/5)</button>
+        <button class="bs" type="button" onclick="resetDeleteCount()">Huy</button>
+      </div>
+      <div id="delConfirmBox" class="row" style="display:none;margin-top:8px;">
+        <input id="delConfirmInp" type="text" style="flex:1;" placeholder="Nhap chinh xac chuoi: Xac nhan xoa">
+        <button class="bd" type="button" onclick="execDeleteModel()">Thuc thi XOA VINH VIEN</button>
+      </div>
+      <div id="delModelMsg" style="font-size:12px;color:#fbbf24;margin-top:6px;"></div>
+    </div>
+
+    <div style="margin-top:12px;padding:10px;border-radius:8px;border:1px solid var(--bd);background:#0b1220;">
+      <div style="font-size:13px;font-weight:700;color:#7dd3fc;margin-bottom:6px;">
+        Tai them Model .gguf/.GGUF tu HuggingFace.co / Link tai (Bat buoc xac nhan 'yes')
+      </div>
+      <div class="grid2">
+        <div style="grid-column:span 2;">
+          <input id="dlUrlInp" placeholder="Link bat buoc ket thuc .gguf/.GGUF (vd: https://huggingface.co/.../resolve/main/model.gguf)">
+        </div>
+        <div>
+          <input id="dlNameInp" placeholder="Ten file tuy chon (bat buoc ket thuc .gguf/.GGUF)">
+        </div>
+        <div>
+          <input id="dlTokenInp" type="password" placeholder="HF Token (neu repo bi khoa)">
+        </div>
+        <div>
+          <input id="dlConfirmYesInp" placeholder="Nhap chuoi xac nhan: yes">
+        </div>
+        <div class="row">
+          <button class="bo" type="button" onclick="downloadModel()">Kiem tra Link &amp; Tai Model</button>
+        </div>
+      </div>
+      <div class="bar" id="dlBarWrap" style="display:none;margin-top:8px;"><div class="fill" id="dlBarFill" style="width:0%;"></div></div>
+      <div id="dlStatusMsg" style="font-size:12px;color:#fbbf24;margin-top:6px;"></div>
+    </div>
+    </div>
+
     <div id="cmdStatus" style="margin-top:10px;font-size:13px;color:#fbbf24;white-space:pre-wrap;"></div>
     <pre id="srvLogBox" style="background:#020617;border:1px solid var(--bd);border-radius:8px;padding:10px;font-size:12px;max-height:170px;overflow:auto;color:#cbd5e1;margin-top:8px;white-space:pre-wrap;">Dang tai log...</pre>
   </div>
 
+  <div class="card admin-only">
+    <h2>4. Cau Hinh Mang IP Tinh / IP Dong (DHCP Mac Dinh)</h2>
+    <div style="font-size:12px;color:var(--mu);margin-bottom:8px;">Trang thai mang: <span id="netModeBadge" class="badge on">IP DONG (DHCP)</span> | IP hien tai: <code id="netCurIp">--</code></div>
+    <div class="grid2">
+      <div><label style="font-size:12px;color:var(--mu);">Card mang (Interface):</label><input id="netIfaceInp" placeholder="eth0 / enp3s0"></div>
+      <div><label style="font-size:12px;color:var(--mu);">IP Tinh (CIDR, vd: 192.168.1.50/24):</label><input id="netCidrInp" placeholder="192.168.1.50/24"></div>
+      <div><label style="font-size:12px;color:var(--mu);">Gateway (Router):</label><input id="netGwInp" placeholder="192.168.1.1"></div>
+      <div><label style="font-size:12px;color:var(--mu);">DNS (cach nhau dau phay):</label><input id="netDnsInp" value="8.8.8.8,1.1.1.1"></div>
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <button class="bp" type="button" onclick="applyNetwork('static')">Ap dung IP Tinh</button>
+      <button class="bs" type="button" onclick="applyNetwork('dhcp')">Khoi phuc IP Dong (DHCP)</button>
+      <span id="netStatusMsg" style="font-size:12px;color:#fbbf24;"></span>
+    </div>
+  </div>
+
+  <div class="card admin-only">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+      <h2 style="margin:0;border:0;padding:0;">5. Cloudflare Tunnel (Tuy chon - An/Hien &amp; Bo qua)</h2>
+      <div class="row">
+        <span id="cfBadge" class="badge off">CHUA KET NOI / BO QUA</span>
+        <button class="bs" type="button" style="padding:4px 10px;font-size:12px;" onclick="applyCloudflare('skip')">Bo qua (Khong co TK Cloudflare)</button>
+        <button id="btnToggleCf" class="bp" type="button" style="padding:4px 10px;font-size:12px;" onclick="toggleSection('cfSecBody','btnToggleCf','An Cloudflare Tunnel','Hien Cloudflare Tunnel')">Hien Cloudflare Tunnel</button>
+      </div>
+    </div>
+    <div style="font-size:12px;color:var(--mu);">Public Link hien tai: <code id="cfPubLink">Chua cai (chi dung IP LAN)</code></div>
+    <div id="cfSecBody" style="display:none;margin-top:10px;padding:10px;border-radius:8px;border:1px solid var(--bd);background:#0b1220;">
+      <div style="font-size:12px;color:#bae6fd;line-height:1.6;margin-bottom:8px;">
+        <b>Install and Run (Cloudflare 2026)</b> — <i>dash.cloudflare.com -&gt; Protect &amp; connect -&gt; Networking -&gt; Tunnels -&gt; Create Tunnel -&gt; Debian (64-bit):</i><br>
+        <b>1. Install cloudflared</b> (he thong tu cai qua kho APT chinh thuc <code>pkg.cloudflare.com</code> + fallback <code>.deb</code>):<br>
+        <pre style="margin:4px 0 6px;padding:6px 8px;background:#0f172a;border:1px solid #334155;border-radius:6px;overflow-x:auto;font-size:11px;color:#cbd5e1;">sudo mkdir -p --mode=0755 /usr/share/keyrings
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg &gt;/dev/null
+echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
+sudo apt-get update &amp;&amp; sudo apt-get install cloudflared</pre>
+        <b>2. Install as service:</b> copy dan nguyen lenh <code>sudo cloudflared service install &lt;TOKEN&gt;</code><br>
+        <b>3. Or, run tunnel (manual):</b> hoac copy <code>cloudflared tunnel run --token &lt;TOKEN&gt;</code><br>
+        <b>4. Add route -&gt; Published application:</b> dien <b>Subdomain</b> + <b>Domain</b>, <b>Path DE TRONG</b> (khong dien <code>/v1</code>), <b>Service URL:</b> <code>http://127.0.0.1:8000</code> (bat buoc <code>http://</code>, KHONG dung <code>https://</code>) -&gt; <b>Add route</b> -&gt; vao Web MI50 tao API Key (<code>.txt</code>).
+      </div>
+      <div class="grid2">
+        <div><label style="font-size:12px;color:var(--mu);">Ten mien cong khai (viet lien):</label><input id="cfDomainInp" placeholder="vd: llm.tenmiencuaban.com"></div>
+        <div><label style="font-size:12px;color:var(--mu);">Lenh Buoc 2 / Buoc 3 hoac Token:</label><input id="cfCmdInp" placeholder="sudo cloudflared service install ... hoac cloudflared tunnel run --token ..."></div>
+      </div>
+      <div style="margin-top:8px;">
+        <label style="font-size:12px;color:var(--mu);">Che do ket noi Tunnel:</label>
+        <select id="cfRunModeSel">
+          <option value="service">2: Install as service (systemd tu bat lai - Khuyen dung)</option>
+          <option value="manual">3: Or, run tunnel (manual --token)</option>
+        </select>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button class="bo" type="button" onclick="applyCloudflare('setup')">Cai rieng &amp; Ket noi Cloudflare qua Terminal</button>
+        <button class="bs" type="button" onclick="applyCloudflare('skip')">Bo qua (Tat Cloudflare)</button>
+        <button id="btnCfWipeStep" class="bd" type="button" onclick="stepWipeCf()">Xoa trang Cloudflare (0/5)</button>
+        <button class="bs" type="button" onclick="resetWipeCf()">Huy</button>
+      </div>
+      <div id="cfWipeBox" class="row" style="display:none;margin-top:8px;">
+        <input id="cfWipeConfirmInp" type="text" style="flex:1;" placeholder="Nhap chinh xac: yes">
+        <button class="bd" type="button" onclick="execWipeCf()">Thuc thi XOA TRANG Cloudflare</button>
+      </div>
+      <div id="cfStatusMsg" style="font-size:12px;color:#fbbf24;margin-top:6px;"></div>
+    </div>
+  </div>
+
+  <div class="card admin-only">
+    <h2>6. Doi Mat Khau Tai Khoan Quan Tri (Luu Ma Hoa ac.db)</h2>
+    <div class="grid2">
+      <input id="oldPassInp" type="password" placeholder="Mat khau hien tai">
+      <input id="newPass1Inp" type="password" placeholder="Mat khau moi (&gt;= 6 ky tu)">
+      <input id="newPass2Inp" type="password" placeholder="Nhap lai mat khau moi lan 2">
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <button class="bp" type="button" onclick="changeAdminPass()">Cap nhat Mat khau</button>
+      <span id="passStatusMsg" style="font-size:12px;color:#fbbf24;"></span>
+    </div>
+  </div>
+
   <div class="card">
-    <h2>4. Link API Copy Nhanh &amp; Cau Hinh DeepSeek Harness</h2>
+    <h2>6. Link API Copy Nhanh &amp; Cau Hinh DeepSeek Harness</h2>
     <div style="font-size:13px;line-height:1.9;">
       <div class="row">
         <span>- <b>API Base URL (Go Gateway / Cloudflare):</b> <code id="gwApiUrl">...</code></span>
@@ -268,11 +397,66 @@
       <pre id="harnessYaml" style="background:#020617;border:1px solid var(--bd);border-radius:8px;padding:10px;font-size:12px;overflow:auto;color:#cbd5e1;margin:6px 0 0;white-space:pre;"></pre>
     </div>
   </div>
+
+  <div class="card admin-only" style="border-color:#991b1b;">
+    <h2 style="color:#fca5a5;">7. Dieu khien Nguon May Chu (Khoi dong lai / Tat may)</h2>
+    <div style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">Luu y an toan: Bam du <b>3 lan (3/3)</b> vao nut can dung, sau do nhap chinh xac <code>yes</code> de Xac nhan.</div>
+    <div class="row">
+      <button id="btnPwrReboot" class="bo" type="button" onclick="stepSystemPower('reboot')">Khoi dong lai may (0/3)</button>
+      <button id="btnPwrShutdown" class="bd" type="button" onclick="stepSystemPower('shutdown')">Tat may chu (0/3)</button>
+      <button class="bs" type="button" onclick="resetSystemPower()">Huy</button>
+    </div>
+    <div id="pwrConfirmBox" class="row" style="display:none;margin-top:8px;">
+      <input id="pwrConfirmInp" type="text" style="flex:1;" placeholder="Nhap chinh xac: yes">
+      <button class="bd" type="button" onclick="execSystemPower()">Xac nhan thuc thi</button>
+    </div>
+    <div id="pwrStatusMsg" style="font-size:12px;color:#fbbf24;margin-top:6px;"></div>
+  </div>
 </div>
 
 <script>
 let STATE = {gpus: [], models: [], model_dirs: [], active_info: {}, fan: {}};
 let CH = {hist: [], busy: false, ctrl: null};
+let DEL_CLICKS = 0;
+
+function toggleSection(bodyId, btnId, hideTxt, showTxt) {
+  const b = document.getElementById(bodyId), btn = document.getElementById(btnId);
+  if (!b) return;
+  const vis = b.style.display === 'none' || !b.style.display;
+  b.style.display = vis ? 'block' : 'none';
+  if (btn) btn.innerText = vis ? hideTxt : showTxt;
+}
+function resetDeleteCount() {
+  DEL_CLICKS = 0;
+  const btn = document.getElementById('btnDelModelStep'), box = document.getElementById('delConfirmBox'), inp = document.getElementById('delConfirmInp');
+  if (btn) btn.innerText = 'Xoa Mo hinh nay (0/5)';
+  if (box) box.style.display = 'none';
+  if (inp) inp.value = '';
+}
+function stepDeleteModel() {
+  const mp = (document.getElementById('delModelSel') || {}).value || '';
+  if (!mp) { alert('Chua chon model can xoa!'); return; }
+  if (DEL_CLICKS < 5) DEL_CLICKS++;
+  const btn = document.getElementById('btnDelModelStep');
+  if (btn) btn.innerText = `Xoa Mo hinh nay (${DEL_CLICKS}/5)`;
+  if (DEL_CLICKS >= 5) {
+    const box = document.getElementById('delConfirmBox');
+    if (box) box.style.display = 'flex';
+    document.getElementById('delModelMsg').innerText = 'Da an du 5 lan! Hay nhap chinh xac "Xac nhan xoa" de xoa vinh vien.';
+  } else {
+    document.getElementById('delModelMsg').innerText = `Canh bao: Can an Xoa them ${5 - DEL_CLICKS} lan nua...`;
+  }
+}
+async function execDeleteModel() {
+  const model_path = (document.getElementById('delModelSel') || {}).value || '';
+  const confirm_text = (document.getElementById('delConfirmInp') || {}).value.trim();
+  if (DEL_CLICKS < 5) { alert('Phai an nut Xoa du 5 lan truoc!'); return; }
+  if (confirm_text !== 'Xac nhan xoa') { alert('Phai nhap chinh xac chuoi: Xac nhan xoa'); return; }
+  const d = await apiPost('/api/command', {type: 'delete_model', model_path, click_count: DEL_CLICKS, confirm_text});
+  document.getElementById('delModelMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  resetDeleteCount();
+  refresh();
+}
 
 document.getElementById('gwApiUrl').innerText = window.location.origin + '/v1';
 document.getElementById('modelsApiUrl').innerText = window.location.origin + '/v1/models';
@@ -309,8 +493,6 @@ function updateVramPreview() {
   const gm = document.getElementById('gpuModeSel').value;
   const mg = document.getElementById('manualGpusInp').value.trim();
   const ms = document.getElementById('manualSplitInp').value.trim();
-  const ctx = document.getElementById('ctxSel').value;
-  const kv = document.getElementById('kvSel').value;
   const el = document.getElementById('vramPlanInfo');
   if (!m) { el.innerText = 'Chua chon model.'; return; }
   el.innerText = `Model: ${m.size_gb} GB | Auto goi y: Ctx ${m.auto_ctx || '?'} (${m.auto_kv || 'q8_0'}) ~ ${m.auto_est_vram_gb || '?'} GB | Mode: ${gm}${gm==='manual' ? ' ['+(mg||'all')+' / '+(ms||'auto split')+']' : ''}`;
@@ -398,7 +580,40 @@ async function refresh() {
       if (prev && ms.some(x => x.path === prev)) sel.value = prev;
       updateVramPreview();
     }
+    const delSel = document.getElementById('delModelSel');
+    if (delSel && delSel.dataset.sig !== sig) {
+      const prevDel = delSel.value;
+      delSel.dataset.sig = sig;
+      delSel.innerHTML = ms.map(m => `<option value="${m.path}">${m.name} (${m.size_gb} GB) [${m.path}]</option>`).join('');
+      if (prevDel && ms.some(x => x.path === prevDel)) delSel.value = prevDel;
+    }
+    const nw = st.network || {};
+    const nb = document.getElementById('netModeBadge'), nip = document.getElementById('netCurIp');
+    if (nb) { const isSt = nw.mode === 'static'; nb.className = 'badge ' + (isSt ? 'warn' : 'on'); nb.innerText = isSt ? 'IP TINH (STATIC)' : 'IP DONG (DHCP)'; }
+    if (nip) nip.innerText = nw.cidr || st.ip || '--';
+    if (!window._netSynced && nw.iface) {
+      window._netSynced = true;
+      const f1 = document.getElementById('netIfaceInp'), f2 = document.getElementById('netCidrInp'), f3 = document.getElementById('netGwInp');
+      if (f1 && !f1.value) f1.value = nw.iface;
+      if (f2 && !f2.value && nw.cidr) f2.value = nw.cidr;
+      if (f3 && !f3.value && nw.gateway) f3.value = nw.gateway;
+    }
+    const cf = st.cloudflare || {};
+    window.PUBLIC_CF_URL = cf.public_url || '';
+    const cfb = document.getElementById('cfBadge'), cfp = document.getElementById('cfPubLink');
+    if (cfb) { cfb.className = 'badge ' + (cf.active ? 'on' : 'off'); cfb.innerText = cf.active ? 'DANG KET NOI CLOUDFLARE' : 'CHUA KET NOI / BO QUA'; }
+    if (cfp) cfp.innerText = cf.public_url ? `${cf.public_url} (API: ${cf.public_url}/v1)` : (cf.active ? 'Dang chay HTTP2 (chua luu ten mien)' : 'Chua cai (chi dung IP LAN)');
     document.getElementById('srvLogBox').innerText = st.logs || 'Chua co log.';
+    const dl = st.download || {};
+    const dlTxt = document.getElementById('dlStatusMsg');
+    const dlWrap = document.getElementById('dlBarWrap');
+    const dlFill = document.getElementById('dlBarFill');
+    if (dlTxt && dl.message !== undefined) dlTxt.innerText = dl.message || '';
+    if (dlWrap && dlFill) {
+      const pct = Number(dl.pct || 0);
+      dlWrap.style.display = (dl.running || pct > 0) ? 'block' : 'none';
+      dlFill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    }
     updateHarnessYaml();
   } catch (e) {}
 }
@@ -454,6 +669,120 @@ async function delModelDir(dir) {
   document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
   refresh();
 }
+async function downloadModel() {
+  const url = (document.getElementById('dlUrlInp') || {}).value.trim();
+  if (!url) { alert('Hay dan link HuggingFace hoac link tai .gguf/.GGUF!'); return; }
+  const cleanP = url.split('?')[0].split('#')[0].replace(/\/+$/, '');
+  if (!cleanP.toLowerCase().endsWith('.gguf')) { alert('Link tai bat buoc ket thuc bang duoi .gguf hoac .GGUF!'); return; }
+  const filename = (document.getElementById('dlNameInp') || {}).value.trim();
+  if (filename && !filename.toLowerCase().endsWith('.gguf')) { alert('Ten file tuy chon bat buoc ket thuc bang .gguf hoac .GGUF!'); return; }
+  const confirmTxt = (document.getElementById('dlConfirmYesInp') || {}).value.trim().toLowerCase();
+  if (confirmTxt !== 'yes') { alert('Bat buoc nhap chuoi "yes" vao o xac nhan truoc khi tai model!'); return; }
+  const hf_token = (document.getElementById('dlTokenInp') || {}).value.trim();
+  document.getElementById('dlStatusMsg').innerText = 'Dang kiem tra link & tai model...';
+  const r = await apiPost('/api/command', {type: 'download_model', url, filename, hf_token, confirm: confirmTxt});
+  document.getElementById('dlStatusMsg').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || r.error || '');
+  if (r.ok && document.getElementById('dlConfirmYesInp')) document.getElementById('dlConfirmYesInp').value = '';
+  refresh();
+}
+async function applyNetwork(mode) {
+  const iface = (document.getElementById('netIfaceInp') || {}).value.trim();
+  const cidr = (document.getElementById('netCidrInp') || {}).value.trim();
+  const gateway = (document.getElementById('netGwInp') || {}).value.trim();
+  const dns = (document.getElementById('netDnsInp') || {}).value.trim() || '8.8.8.8,1.1.1.1';
+  if (mode === 'static') {
+    if (!cidr || !gateway) { alert('Hay nhap du IP Tinh va Gateway!'); return; }
+    if (!confirm(`Xac nhan dat IP Tinh ${cidr} (GW ${gateway}) cho ${iface}?`)) return;
+  } else if (!confirm('Khoi phuc he thong ve IP Dong (DHCP)?')) return;
+  document.getElementById('netStatusMsg').innerText = 'Dang ap dung cau hinh mang...';
+  const d = await apiPost('/api/command', {type: 'set_network', mode, iface, cidr, gateway, dns});
+  document.getElementById('netStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  window._netSynced = false;
+  refresh();
+}
+async function applyCloudflare(action) {
+  const domain = (document.getElementById('cfDomainInp') || {}).value.trim();
+  const cmd_or_token = (document.getElementById('cfCmdInp') || {}).value.trim();
+  const run_mode = (document.getElementById('cfRunModeSel') || {}).value || 'service';
+  if (action === 'setup' && !cmd_or_token) { alert('Hay dan Token hoac cau lenh Buoc 2 / Buoc 3 Cloudflare!'); return; }
+  if (action !== 'setup' && !confirm('Bo qua Cloudflare Tunnel va chi su dung IP LAN?')) return;
+  document.getElementById('cfStatusMsg').innerText = action === 'setup' ? 'Dang cai dat & ket noi Cloudflare qua terminal...' : 'Dang tat / bo qua Cloudflare...';
+  const d = await apiPost('/api/command', {type: 'set_cloudflare', action, domain, cmd_or_token, run_mode});
+  document.getElementById('cfStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  refresh();
+  refreshTokens();
+}
+let CF_WIPE_CLICKS = 0;
+function resetWipeCf() {
+  CF_WIPE_CLICKS = 0;
+  const b = document.getElementById('btnCfWipeStep'), box = document.getElementById('cfWipeBox'), inp = document.getElementById('cfWipeConfirmInp');
+  if (b) b.innerText = 'Xoa trang Cloudflare (0/5)';
+  if (box) box.style.display = 'none';
+  if (inp) inp.value = '';
+}
+function stepWipeCf() {
+  if (CF_WIPE_CLICKS < 5) CF_WIPE_CLICKS++;
+  const b = document.getElementById('btnCfWipeStep');
+  if (b) b.innerText = `Xoa trang Cloudflare (${CF_WIPE_CLICKS}/5)`;
+  if (CF_WIPE_CLICKS >= 5) {
+    const box = document.getElementById('cfWipeBox');
+    if (box) box.style.display = 'flex';
+    document.getElementById('cfStatusMsg').innerText = 'Da an du 5/5! Hay nhap chinh xac "yes" de xoa trang Cloudflare.';
+  } else {
+    document.getElementById('cfStatusMsg').innerText = `Canh bao: An Xoa trang them ${5 - CF_WIPE_CLICKS} lan nua...`;
+  }
+}
+async function execWipeCf() {
+  const confirm_text = (document.getElementById('cfWipeConfirmInp') || {}).value.trim().toLowerCase();
+  if (CF_WIPE_CLICKS < 5) { alert('Phai an du 5 lan!'); return; }
+  if (confirm_text !== 'yes') { alert('Phai nhap chinh xac chuoi: yes'); return; }
+  const d = await apiPost('/api/command', {type:'set_cloudflare', action:'wipe', click_count: CF_WIPE_CLICKS, confirm_text});
+  document.getElementById('cfStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  if (d.ok) { if (document.getElementById('cfDomainInp')) document.getElementById('cfDomainInp').value=''; if (document.getElementById('cfCmdInp')) document.getElementById('cfCmdInp').value=''; }
+  resetWipeCf(); refresh(); refreshTokens();
+}
+let PWR_ACTION = '', PWR_CLICKS = 0;
+function resetSystemPower() {
+  PWR_ACTION = ''; PWR_CLICKS = 0;
+  const r = document.getElementById('btnPwrReboot'), s = document.getElementById('btnPwrShutdown');
+  const box = document.getElementById('pwrConfirmBox'), inp = document.getElementById('pwrConfirmInp');
+  if (r) r.innerText = 'Khoi dong lai may (0/3)';
+  if (s) s.innerText = 'Tat may chu (0/3)';
+  if (box) box.style.display = 'none';
+  if (inp) inp.value = '';
+}
+function stepSystemPower(kind) {
+  if (PWR_ACTION !== kind) { resetSystemPower(); PWR_ACTION = kind; }
+  if (PWR_CLICKS < 3) PWR_CLICKS++;
+  const b = document.getElementById(kind === 'reboot' ? 'btnPwrReboot' : 'btnPwrShutdown');
+  if (b) b.innerText = `${kind === 'reboot' ? 'Khoi dong lai may' : 'Tat may chu'} (${PWR_CLICKS}/3)`;
+  const st = document.getElementById('pwrStatusMsg');
+  if (PWR_CLICKS >= 3) {
+    const box = document.getElementById('pwrConfirmBox');
+    if (box) box.style.display = 'flex';
+    if (st) st.innerText = `Da an du 3/3! Hay nhap chinh xac "yes" de ${kind === 'reboot' ? 'Khoi dong lai may' : 'Tat may chu'}.`;
+  } else {
+    if (st) st.innerText = `Canh bao: An them ${3 - PWR_CLICKS} lan nua de mo xac nhan...`;
+  }
+}
+async function execSystemPower() {
+  const confirm_text = (document.getElementById('pwrConfirmInp') || {}).value.trim().toLowerCase();
+  if (!PWR_ACTION || PWR_CLICKS < 3) { alert('Phai bam nut du 3 lan truoc!'); return; }
+  if (confirm_text !== 'yes') { alert('Phai nhap chinh xac chuoi: yes'); return; }
+  const d = await apiPost('/api/command', {type:'system_power', action: PWR_ACTION, click_count: PWR_CLICKS, confirm_text});
+  document.getElementById('pwrStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  resetSystemPower();
+}
+async function changeAdminPass() {
+  const old_password = (document.getElementById('oldPassInp') || {}).value;
+  const new_password = (document.getElementById('newPass1Inp') || {}).value;
+  const confirm_password = (document.getElementById('newPass2Inp') || {}).value;
+  if (new_password.length < 6) { document.getElementById('passStatusMsg').innerText = '[LOI] Mat khau moi phai >= 6 ky tu!'; return; }
+  if (new_password !== confirm_password) { document.getElementById('passStatusMsg').innerText = '[LOI] 2 lan nhap mat khau moi khong khop!'; return; }
+  const d = await apiPost('/api/account/change_password', {old_password, new_password, confirm_password});
+  document.getElementById('passStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
+  if (d.ok) { document.getElementById('oldPassInp').value=''; document.getElementById('newPass1Inp').value=''; document.getElementById('newPass2Inp').value=''; }
+}
 async function applyFanCfg() {
   const mode = document.getElementById('fanModeSel').value;
   const pct = parseInt(document.getElementById('fanManualPct').value || '65', 10);
@@ -498,11 +827,17 @@ async function chatSend(override) {
   CH.ctrl = new AbortController();
   const maxTok = parseInt(document.getElementById('chatMaxTokSel').value || '8192', 10) || 8192;
   try {
+    const chKey = ((document.getElementById('chApiKeySel') || {}).value || '').trim();
+    if (!chKey) throw new Error('Bat buoc tao & chon it nhat 1 API Key trong Danh sach API Key (.txt)!');
     const r = await fetch('/v1/chat/completions', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, signal: CH.ctrl.signal,
+      method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + chKey}, signal: CH.ctrl.signal,
       body: JSON.stringify({model: 'local', messages: CH.hist.slice(-16), max_tokens: maxTok, stream: true, stream_options: {include_usage: true}})
     });
-    if (r.status === 401) { window.location = '/login'; return; }
+    if (r.status === 401) {
+      let msg401 = 'API Key khong hop le hoac chua tao!';
+      try { const j = await r.json(); msg401 = (j.error && j.error.message) || j.error || msg401; } catch (_) {}
+      throw new Error(msg401);
+    }
     if (!r.ok) {
       let msg = 'HTTP ' + r.status;
       try { const j = await r.json(); msg = (j.error && j.error.message) || j.error || msg; } catch (_) {}
@@ -567,6 +902,15 @@ async function refreshTokens() {
     const isAdm = (d.role || 'admin') === 'admin';
     const tb = document.getElementById('tokTableBody');
     const keys = d.keys || [];
+    const chSel = document.getElementById('chApiKeySel');
+    if (chSel) {
+      const prevK = chSel.value;
+      const actKeys = keys.filter(x => x.enabled);
+      chSel.innerHTML = actKeys.length
+        ? actKeys.map(x => `<option value="${String(x.key).replace(/"/g,'&quot;')}">${x.note || x.key} (${String(x.key).slice(0,14)}...)</option>`).join('')
+        : '<option value="">-- Chua co API Key (.txt) --</option>';
+      if (prevK && actKeys.some(x => x.key === prevK)) chSel.value = prevK;
+    }
     if (!tb) return;
     if (!keys.length) {
       tb.innerHTML = '<tr><td colspan="7" style="color:var(--mu);">Chua co API Key con nao. Hay tao o khung tren.</td></tr>';
@@ -574,7 +918,8 @@ async function refreshTokens() {
     }
     tb.innerHTML = keys.map(e => {
       const escK = String(e.key).replace(/'/g, "\\'");
-      const shareUrl = window.location.origin + '/?key=' + encodeURIComponent(e.key);
+      const pubBase = (window.PUBLIC_CF_URL || '').replace(/\/+$/, '') || window.location.origin;
+      const shareUrl = pubBase + '/?key=' + encodeURIComponent(e.key);
       const escU = shareUrl.replace(/'/g, "\\'");
       const limStr = e.token_limit > 0 ? fmtNum(e.token_limit) : 'Khong gioi han';
       const overLim = e.token_limit > 0 && e.total_tokens >= e.token_limit;

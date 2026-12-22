@@ -3,7 +3,7 @@
 Mặc định `mi50-gateway` (`:8000`) chạy ở chế độ **LAN Open** (không yêu cầu mật khẩu khi bạn dùng trong mạng nội bộ `http://<IP-LAN>:8000`).  
 **Trước khi đưa hệ thống ra Internet qua Cloudflare Tunnel**, bạn **bắt buộc** phải bật lớp xác thực (Web Login + Bearer API Key).
 
-> Lưu ý: Mọi tên miền ví dụ trong tài liệu này đều dùng dạng tổng quát (`ai.your-domain.com`), hãy thay bằng tên miền riêng của bạn trên Cloudflare.
+> Lưu ý: Mọi tên miền ví dụ trong tài liệu này đều dùng mẫu ẩn danh dạng `<TEN_MIEN_CUA_BAN>` (`llm.example.net`), hãy thay bằng tên miền thực tế của bạn trên Cloudflare.
 
 ---
 
@@ -11,7 +11,7 @@ Mặc định `mi50-gateway` (`:8000`) chạy ở chế độ **LAN Open** (khô
 
 Chạy script cấu hình tương tác có sẵn:
 ```bash
-bash ~/mi50_ai_local_share_github/scripts/04_setup_cloudflare_tunnel.sh
+bash ~/buid_mi50_ai_local/scripts/04_setup_cloudflare_tunnel.sh
 ```
 Hoặc tạo thủ công file `~/.mi50_gateway_auth.env`:
 ```bash
@@ -36,48 +36,61 @@ curl -sS http://127.0.0.1:8000/health
 
 ---
 
-## Bước 2 — Tạo Tunnel trên Cloudflare Zero Trust
+## Bước 2 — Tạo Tunnel trên Cloudflare (Giao diện mới 2026)
 
-1. Đăng nhập [Cloudflare Zero Trust Dashboard](https://one.dash.cloudflare.com/) (cần có 1 tên miền đã trỏ DNS về Cloudflare).
-2. Vào **Networks → Tunnels → Create a tunnel → Cloudflared**.
-3. Đặt tên tunnel (ví dụ `mi50-ai-home`) → sao chép **Tunnel Token** (chuỗi bắt đầu bằng `eyJ...`).
-4. Cài `cloudflared` lên Ubuntu (nếu chưa cài bằng script bước 1):
-   ```bash
-   wget -O /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-   sudo dpkg -i /tmp/cloudflared.deb
-   sudo cloudflared service install <DAN_TUNNEL_TOKEN_CUA_BAN>
-   ```
-5. Khuyên dùng giao thức **HTTP/2** (`--protocol http2`) để kết nối ổn định, tránh rớt gói QUIC ở một số nhà mạng:
+1. Đăng nhập [Cloudflare Dashboard](https://dash.cloudflare.com/) (cần có 1 tên miền đã thêm vào **Domains → Overview** và đang trạng thái `Active`).
+2. Ở menu trái chọn **Protect & connect → Networking → Tunnels** → bấm **Create Tunnel**.
+3. Nhập **Tunnel name** viết liền (ví dụ `mi50server`) → bấm **Create Tunnel**.
+4. Tại mục **Install cloudflared connector** (hoặc **Add a replica**): chọn OS **`Debian`** (dùng chung cho Ubuntu & Debian) và kiến trúc **`64-bit`**, rồi làm theo 3 bước (hoặc dán thẳng lệnh Bước 2 / Bước 3 vào giao diện Web MI50 / `CAI_DAT_HE_THONG_MOI.bat`):
+   - **1. Install cloudflared** (cài từ kho APT chính thức Cloudflare):
+     ```bash
+     # Add cloudflare gpg key
+     sudo mkdir -p --mode=0755 /usr/share/keyrings
+     curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+
+     # Add this repo to your apt repositories
+     echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list
+
+     # install cloudflared
+     sudo apt-get update && sudo apt-get install -y cloudflared
+     ```
+   - **2. Install as service** *(Khuyên dùng — tự chạy nền & tự khởi động cùng máy)*:
+     ```bash
+     sudo cloudflared service install <DAN_TUNNEL_TOKEN_CUA_BAN>
+     ```
+   - **3. Or, run tunnel (manual)** *(Hoặc chạy trực tiếp bằng `--token`)*:
+     ```bash
+     cloudflared tunnel run --token <DAN_TUNNEL_TOKEN_CUA_BAN>
+     ```
+5. *(Khuyên dùng nếu chạy dạng Service)* Bật giao thức **HTTP/2** (`TUNNEL_TRANSPORT_PROTOCOL=http2`) để kết nối ổn định, tránh rớt gói QUIC ở một số nhà mạng:
    ```bash
    sudo mkdir -p /etc/systemd/system/cloudflared.service.d
-   sudo tee /etc/systemd/system/cloudflared.service.d/http2.conf >/dev/null <<'EOF'
-   [Service]
-   Environment="TUNNEL_TRANSPORT_PROTOCOL=http2"
-   Restart=always
-   RestartSec=3
-   EOF
+   printf '[Service]\nEnvironment="TUNNEL_TRANSPORT_PROTOCOL=http2"\nRestart=always\nRestartSec=3\n' | sudo tee /etc/systemd/system/cloudflared.service.d/http2.conf >/dev/null
    sudo systemctl daemon-reload
    sudo systemctl restart cloudflared.service
    ```
-6. Quay lại Cloudflare Dashboard → tab **Public Hostname → Add a public hostname**:
-   - **Subdomain:** `ai` (ví dụ thành `ai.your-domain.com`)
-   - **Domain:** chọn tên miền của bạn (`your-domain.com`)
-   - **Service Type:** `HTTP`
-   - **URL:** `127.0.0.1:8000`
+6. Khi Tunnel hiện trạng thái **Healthy**, bấm **Add route** (trên tab **Overview** hoặc **Routes**) → chọn thẻ đầu tiên **`Published application`** (*"Publish local applications to the Internet via public hostname"*), sau đó điền chính xác:
+   - **Subdomain:** ví dụ `llm` (thành `<SUBDOMAIN>.<DOMAIN_CUA_BAN>`)
+   - **Domain:** chọn tên miền riêng của bạn (`<DOMAIN_CUA_BAN>`)
+   - **Path *(optional)*:** **ĐỂ TRỐNG hoàn toàn** (**không** điền `/v1` vào đây, vì nếu điền `/v1` sẽ không mở được giao diện Web `/` và `/setup` để tạo API Key)
+   - **Service URL:** **`http://127.0.0.1:8000`** *(CHÚ Ý: bắt buộc dùng **`http://`**, **không** dùng `https://` như chữ gợi ý mặc định `https://localhost:8080` của Cloudflare)*
+   - Bấm **Add route** (hoặc **Save changes**).
 
 ---
 
-## Bước 3 — Kết nối DeepSeek Harness / Client từ ngoài mạng
+## Bước 3 — Tạo API Key trên Web MI50 & Kết nối Client
 
-Sau khi Public Hostname hoạt động:
-- **Web Dashboard từ xa:** `https://ai.your-domain.com` (đăng nhập bằng `HUB_ADMIN_USER` / `HUB_ADMIN_PASS`).
-- **Base URL cho DeepSeek Harness / OpenAI Client (`cordis.patch.yml`):**
+> **Lưu ý quan trọng:** Cloudflare chỉ cung cấp **tên miền HTTPS công khai** (`https://<TEN_MIEN_CUA_BAN>`), **không tự tạo API Key**. Bạn tạo API Key ngay trên giao diện Web MI50 theo bước dưới đây:
+
+1. Mở trình duyệt vào `https://<TEN_MIEN_CUA_BAN>` (hoặc `http://<IP-LAN>:8000`), hoàn tất tạo tài khoản Quản trị tại `/setup` (`ac.db`).
+2. Vào mục **Danh sách API Key, Ghi chú, Giới hạn & Số Token đã dùng (`.txt`)** → nhập **Tên ghi chú** & giới hạn token → bấm **`+ Tao API Key moi`** để nhận API Key (`sk-mi50-...`) và **Link Share API Key**.
+3. Cấu hình **Base URL cho DeepSeek Harness / OpenAI Client (`cordis.patch.yml`):**
   ```yaml
   model:
     id: "ten-file-model.gguf"
     provider: openai
     api: openai-completions
-    baseUrl: "https://ai.your-domain.com/v1"
+    baseUrl: "https://<TEN_MIEN_CUA_BAN>/v1"
     apiKey: "<HUB_API_KEY_CUA_BAN>"
     contextWindow: 65536
     maxTokens: 8192

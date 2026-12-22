@@ -33,10 +33,12 @@ type TokenEntry struct {
 
 // TokenLedger quan ly danh sach API Key, dem token input/cache/output, gioi han quota & ghi ra file .txt.
 type TokenLedger struct {
-	mu       sync.RWMutex
-	filePath string
-	entries  map[string]*TokenEntry
-	order    []string
+	mu          sync.Mutex
+	filePath    string
+	entries     map[string]*TokenEntry
+	order       []string
+	modTimeNano int64
+	fileSize    int64
 }
 
 func defaultLedgerPath() string {
@@ -75,10 +77,30 @@ func generateAPIKey() string {
 func (tl *TokenLedger) load() {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
+	tl.loadLocked()
+}
+
+func (tl *TokenLedger) statSig() (int64, int64) {
+	info, err := os.Stat(tl.filePath)
+	if err != nil {
+		return -1, -1
+	}
+	return info.ModTime().UnixNano(), info.Size()
+}
+
+func (tl *TokenLedger) syncIfChangedLocked() {
+	mt, sz := tl.statSig()
+	if mt != tl.modTimeNano || sz != tl.fileSize {
+		tl.loadLocked()
+	}
+}
+
+func (tl *TokenLedger) loadLocked() {
 	tl.entries = make(map[string]*TokenEntry)
 	tl.order = nil
 	f, err := os.Open(tl.filePath)
 	if err != nil {
+		tl.modTimeNano, tl.fileSize = -1, -1
 		return
 	}
 	defer f.Close()
@@ -120,6 +142,7 @@ func (tl *TokenLedger) load() {
 		}
 		tl.order = append(tl.order, k)
 	}
+	tl.modTimeNano, tl.fileSize = tl.statSig()
 }
 
 func (tl *TokenLedger) formatTextLocked() string {
@@ -152,12 +175,17 @@ func (tl *TokenLedger) saveLocked() error {
 	if err := os.WriteFile(tmp, []byte(content), 0600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, tl.filePath)
+	if err := os.Rename(tmp, tl.filePath); err != nil {
+		return err
+	}
+	tl.modTimeNano, tl.fileSize = tl.statSig()
+	return nil
 }
 
 func (tl *TokenLedger) ExportText() string {
-	tl.mu.RLock()
-	defer tl.mu.RUnlock()
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	return tl.formatTextLocked()
 }
 
@@ -166,8 +194,9 @@ func (tl *TokenLedger) FilePath() string {
 }
 
 func (tl *TokenLedger) Get(key string) (TokenEntry, bool) {
-	tl.mu.RLock()
-	defer tl.mu.RUnlock()
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	e, ok := tl.entries[strings.TrimSpace(key)]
 	if !ok {
 		return TokenEntry{}, false
@@ -176,8 +205,9 @@ func (tl *TokenLedger) Get(key string) (TokenEntry, bool) {
 }
 
 func (tl *TokenLedger) List(onlyKey string) []TokenEntry {
-	tl.mu.RLock()
-	defer tl.mu.RUnlock()
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	if onlyKey != "" {
 		if e, ok := tl.entries[onlyKey]; ok {
 			return []TokenEntry{*e}
@@ -199,6 +229,7 @@ func (tl *TokenLedger) List(onlyKey string) []TokenEntry {
 func (tl *TokenLedger) Create(customKey, note string, limit int64) (TokenEntry, error) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	k := sanitizeField(customKey)
 	if k == "" {
 		k = generateAPIKey()
@@ -229,6 +260,7 @@ func (tl *TokenLedger) Create(customKey, note string, limit int64) (TokenEntry, 
 func (tl *TokenLedger) Update(key string, note *string, limit *int64, enabled *bool, resetUsage bool) (TokenEntry, error) {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	e, ok := tl.entries[strings.TrimSpace(key)]
 	if !ok {
 		return TokenEntry{}, fmt.Errorf("Khong tim thay API Key")
@@ -262,6 +294,7 @@ func (tl *TokenLedger) Update(key string, note *string, limit *int64, enabled *b
 func (tl *TokenLedger) Delete(key string) bool {
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	k := strings.TrimSpace(key)
 	if _, ok := tl.entries[k]; !ok {
 		return false
@@ -283,8 +316,9 @@ func (tl *TokenLedger) CheckAllowed(key string) (int, string) {
 	if key == "" {
 		return 0, ""
 	}
-	tl.mu.RLock()
-	defer tl.mu.RUnlock()
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	e, ok := tl.entries[key]
 	if !ok {
 		return 0, ""
@@ -304,6 +338,7 @@ func (tl *TokenLedger) AddUsage(key string, inTok, cacheTok, outTok int64) {
 	}
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
+	tl.syncIfChangedLocked()
 	e, ok := tl.entries[key]
 	if !ok {
 		return

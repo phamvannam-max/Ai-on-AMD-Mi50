@@ -74,7 +74,7 @@ def main():
 
     remember = bool(def_pw)
     if not def_pw or ip != def_ip or user != def_user:
-        ans = input("Ghi nho IP/Mat khau cho UPDATE_NHANH lan sau? [Y/n]: ").strip().lower()
+        ans = input("Ghi nho IP/Mat khau cho lan ket noi sau? [Y/n]: ").strip().lower()
         remember = ans != "n"
 
     client = paramiko.SSHClient()

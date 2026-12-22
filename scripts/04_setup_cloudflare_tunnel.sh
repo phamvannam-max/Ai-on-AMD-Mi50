@@ -33,14 +33,21 @@ echo "[OK] Da luu cau hinh bao mat tai $AUTH_FILE (chmod 600)."
 sudo systemctl restart mi50-gateway.service 2>/dev/null || true
 
 if ! command -v cloudflared >/dev/null 2>&1; then
-  echo "-> Dang cai dat cloudflared..."
-  wget -q -O /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-  sudo dpkg -i /tmp/cloudflared.deb
-  rm -f /tmp/cloudflared.deb
+  echo "-> 1: Install cloudflared (APT repo pkg.cloudflare.com + fallback .deb)..."
+  sudo mkdir -p --mode=0755 /usr/share/keyrings
+  if curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null && \
+     echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list >/dev/null && \
+     sudo apt-get update && sudo apt-get install -y cloudflared; then
+    echo "[OK] Da cai cloudflared qua APT."
+  else
+    wget -q -O /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+    sudo dpkg -i /tmp/cloudflared.deb
+    rm -f /tmp/cloudflared.deb
+  fi
 fi
 
 echo ""
-echo "Ban muon gan Cloudflare Tunnel Token ngay bay gio? (Lay tu Cloudflare Zero Trust -> Networks -> Tunnels)"
+echo "Ban muon gan Cloudflare Tunnel Token ngay bay gio? (Lay tu dash.cloudflare.com -> Protect & connect -> Networking -> Tunnels -> Debian 64-bit)"
 read -r -p "Dan Token Tunnel (hoac nhan Enter de bo qua, xem CLOUDFLARE_TUNNEL_GUIDE.md): " CF_TOKEN
 if [ -n "$CF_TOKEN" ]; then
   sudo cloudflared service install "$CF_TOKEN"
@@ -54,6 +61,7 @@ EOF
   sudo systemctl daemon-reload
   sudo systemctl restart cloudflared.service
   echo "[OK] Da cai & bat cloudflared.service (--protocol http2)!"
+  echo "-> Vao Tunnels -> Add route -> Published application -> Path DE TRONG -> Service URL: http://127.0.0.1:8000"
 else
-  echo "-> Bo qua buoc token. Tren Cloudflare Dashboard, tro Public Hostname ve: http://127.0.0.1:8000"
+  echo "-> Bo qua buoc token. Khi cai tren Cloudflare Dashboard: Add route -> Published application -> Path DE TRONG -> Service URL: http://127.0.0.1:8000"
 fi

@@ -125,3 +125,17 @@ func TestHandleLedgerAPIRoleEnforcement(t *testing.T) {
 		t.Fatalf("Admin list wrong: %+v", out)
 	}
 }
+
+func TestTokenLedgerExternalReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens_shared.txt")
+	tl1 := NewTokenLedger(path)
+	tl2 := NewTokenLedger(path)
+	_, err := tl1.Create("sk-mi50-ext1", "From Python or Hub", 5000)
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	e, ok := tl2.Get("sk-mi50-ext1")
+	if !ok || e.Note != "From Python or Hub" || e.TokenLimit != 5000 {
+		t.Fatalf("Expected tl2 to auto-reload external edit, got ok=%v entry=%+v", ok, e)
+	}
+}

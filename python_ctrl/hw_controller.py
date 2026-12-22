@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -41,6 +42,8 @@ VALID_GPU_MODES = ("auto", "equal", "manual")
 VALID_SPLIT_MODES = ("layer", "row")
 LOCK = threading.Lock()
 _LLAMA_PROC = None
+DOWNLOAD_STATE = {"running": False, "message": "", "pct": 0.0, "filename": "", "dest": ""}
+DOWNLOAD_LOCK = threading.Lock()
 
 
 def _read_str(path: str, default: str = "") -> str:
@@ -538,6 +541,129 @@ def load_default_model_cfg() -> dict:
     return {"enabled": False, "model_path": "", "model_name": ""}
 
 
+def _normalize_dl_url(raw_url: str, custom_name: str = "") -> tuple:
+    u = str(raw_url or "").strip()
+    if not u:
+        raise ValueError("Link tai model dang trong.")
+    if u.startswith("hf://"):
+        parts = [p for p in u[5:].split("/") if p]
+        if len(parts) < 3:
+            raise ValueError("Link hf:// can co dang hf://org/repo/file.gguf")
+        u = f"https://huggingface.co/{parts[0]}/{parts[1]}/resolve/main/{'/'.join(parts[2:])}"
+    parsed = urllib.parse.urlsplit(u)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Link phai bat dau bang http:// hoac https:// (hoac hf://).")
+    host = parsed.netloc.lower()
+    path = parsed.path
+    if "huggingface.co" in host or host == "hf.co" or host.endswith(".hf.co"):
+        if host == "hf.co":
+            host = "huggingface.co"
+        path = re.sub(r"^/([^/]+/[^/]+)/blob/([^/]+)/(.*)$", r"/\1/resolve/\2/\3", path)
+        path = re.sub(r"^/([^/]+/[^/]+)/raw/([^/]+)/(.*)$", r"/\1/resolve/\2/\3", path)
+    if "modelscope.cn" in host:
+        path = re.sub(r"^/models/([^/]+/[^/]+)/file/view/([^/]+)/(.*)$", r"/models/\1/resolve/\2/\3", path)
+    if not path.rstrip("/").lower().endswith(".gguf"):
+        raise ValueError("Link tai bat buoc phai tro truc tiep toi file duoi .gguf hoac .GGUF!")
+    clean_url = urllib.parse.urlunsplit((parsed.scheme, host, path, parsed.query, ""))
+    raw_fn = os.path.basename(urllib.parse.unquote(custom_name or "").strip())
+    if raw_fn and not raw_fn.lower().endswith(".gguf"):
+        raise ValueError("Ten file tuy chon bat buoc phai ket thuc bang .gguf hoac .GGUF!")
+    fn = raw_fn or os.path.basename(urllib.parse.unquote(path).rstrip("/"))
+    fn = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", fn).strip(" .")
+    if not fn or fn in ("resolve", "main", "download", "blob") or not fn.lower().endswith(".gguf"):
+        raise ValueError("Ten file tai ve khong hop le hoac khong phai .gguf/.GGUF!")
+    return clean_url, fn
+
+
+def _probe_dl_url(dl_url: str, hdrs: dict):
+    pr_h = dict(hdrs)
+    pr_h["Range"] = "bytes=0-3"
+    req = urllib.request.Request(dl_url, headers=pr_h)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        magic = r.read(4)
+        if magic and len(magic) >= 4 and magic[:4] != b"GGUF":
+            raise ValueError("Link khong tra ve du lieu dinh dang GGUF (co the sai link hoac can HF Token)!")
+
+
+def _download_worker(raw_url: str, target_dir: str, custom_fn: str = "", hf_token: str = "", confirm_text: str = ""):
+    def _upd(**kw):
+        with DOWNLOAD_LOCK:
+            DOWNLOAD_STATE.update(kw)
+
+    part_path = ""
+    try:
+        if str(confirm_text or "").strip().lower() != "yes":
+            raise ValueError("Bat buoc nhap xac nhan 'yes' truoc khi tai model!")
+        dl_url, fname = _normalize_dl_url(raw_url, custom_fn)
+        os.makedirs(target_dir, exist_ok=True)
+        dest_path = os.path.join(target_dir, fname)
+        part_path = dest_path + ".part"
+        existing = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        hdrs = {"User-Agent": "MI50-ModelDownloader/1.0"}
+        tok = (hf_token or os.environ.get("HF_TOKEN", "")).strip()
+        if tok:
+            hdrs["Authorization"] = f"Bearer {tok}"
+        _upd(running=True, pct=0.0, filename=fname, dest=dest_path, message=f"Dang kiem tra link tai {fname}...")
+        _probe_dl_url(dl_url, hdrs)
+        if existing > 0:
+            hdrs["Range"] = f"bytes={existing}-"
+        req = urllib.request.Request(dl_url, headers=hdrs)
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            status = getattr(resp, "status", 200)
+            mode = "ab" if (status == 206 and existing > 0) else "wb"
+            done_bytes = existing if mode == "ab" else 0
+            clen = resp.headers.get("Content-Length")
+            total_bytes = (done_bytes + int(clen)) if (clen and clen.isdigit()) else 0
+            total_mb = round(total_bytes / (1024 * 1024), 1) if total_bytes > 0 else 0.0
+            checked = (mode == "ab" and existing >= 4)
+            if checked:
+                with open(part_path, "rb") as chk:
+                    if chk.read(4) != b"GGUF":
+                        mode, done_bytes, checked = "wb", 0, False
+            t0, last_t = time.time(), 0.0
+            with open(part_path, mode) as out_f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    if not checked and len(chunk) >= 4:
+                        if chunk[:4] != b"GGUF":
+                            raise ValueError("Link khong tra ve file GGUF (co the sai link /blob/ hoac can HF Token).")
+                        checked = True
+                    out_f.write(chunk)
+                    done_bytes += len(chunk)
+                    now = time.time()
+                    if now - last_t >= 0.8:
+                        dl_mb = round(done_bytes / (1024 * 1024), 1)
+                        pct = round((done_bytes * 100.0 / total_bytes), 1) if total_bytes > 0 else 0.0
+                        pct_txt = f"{pct:.1f}% ({dl_mb}/{total_mb} MB)" if total_bytes > 0 else f"{dl_mb} MB"
+                        spd = round(((done_bytes - (existing if mode == "ab" else 0)) / (1024 * 1024)) / max(0.1, now - t0), 1)
+                        _upd(pct=pct, message=f"Dang tai {fname}: {pct_txt} (~{max(0.0, spd):.1f} MB/s)...")
+                        last_t = now
+        if os.path.getsize(part_path) < 4:
+            raise ValueError("File tai ve rong (0 byte).")
+        with open(part_path, "rb") as chk:
+            if chk.read(4) != b"GGUF":
+                raise ValueError("File tai ve khong dung dinh dang GGUF.")
+        os.replace(part_path, dest_path)
+        size_gb = round(os.path.getsize(dest_path) / (1024 ** 3), 2)
+        _upd(running=False, pct=100.0, message=f"[OK] Tai xong {fname} ({size_gb} GB) vao {target_dir}!")
+    except urllib.error.HTTPError as he:
+        try:
+            if part_path and os.path.isfile(part_path) and os.path.getsize(part_path) < 65536:
+                os.remove(part_path)
+        except OSError:
+            pass
+        _upd(running=False, pct=0.0, message=f"[LOI] HTTP {he.code}: {he.reason}")
+    except Exception as ex:
+        try:
+            if part_path and os.path.isfile(part_path) and os.path.getsize(part_path) < 65536:
+                os.remove(part_path)
+        except OSError:
+            pass
+        _upd(running=False, pct=0.0, message=f"[LOI] Tai model that bai: {ex}")
+
+
 def handle_command(payload: dict) -> dict:
     cmd = str(payload.get("type", "")).strip()
     if cmd == "start_model":
@@ -571,7 +697,286 @@ def handle_command(payload: dict) -> dict:
         return {"ok": True, "message": f"Da dat che do quat X99: {mode} ({pct}% neu manual)"}
     if cmd == "set_power_cap":
         return apply_power_cap(int(payload.get("cap_w", 190) or 190))
+    if cmd == "delete_model":
+        mp = str(payload.get("model_path", "") or "").strip()
+        clicks = int(payload.get("click_count", 0) or 0)
+        ctext = str(payload.get("confirm_text", "") or "").strip()
+        if clicks < 5 or ctext != "Xac nhan xoa":
+            return {"ok": False, "message": "Phai an nut Xoa du 5 lan va nhap chinh xac 'Xac nhan xoa'!"}
+        real_mp = os.path.abspath(os.path.expanduser(mp))
+        allowed = any(real_mp.startswith(os.path.abspath(os.path.expanduser(d)) + os.sep) for d in load_model_dirs())
+        if not allowed or not os.path.isfile(real_mp) or not real_mp.lower().endswith(".gguf"):
+            return {"ok": False, "message": f"Khong tim thay hoac khong duoc phep xoa file: {mp}"}
+        removed = []
+        m_sh = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", os.path.basename(real_mp), re.IGNORECASE)
+        if m_sh:
+            parent = os.path.dirname(real_mp)
+            pref = os.path.basename(real_mp)[:m_sh.start()]
+            for fn in os.listdir(parent):
+                if fn.startswith(pref) and fn.lower().endswith(".gguf"):
+                    fp = os.path.join(parent, fn)
+                    os.remove(fp)
+                    removed.append(fn)
+        else:
+            os.remove(real_mp)
+            removed.append(os.path.basename(real_mp))
+        return {"ok": True, "message": f"Da xoa vinh vien {len(removed)} file: {', '.join(removed)}"}
+    if cmd == "set_network":
+        mode = str(payload.get("mode", "dhcp")).strip().lower()
+        iface = str(payload.get("iface", "") or "").strip()
+        cidr = str(payload.get("cidr", "") or "").strip()
+        gw = str(payload.get("gateway", "") or "").strip()
+        dns = str(payload.get("dns", "8.8.8.8,1.1.1.1") or "8.8.8.8,1.1.1.1").strip()
+        np_path = "/etc/netplan/99-mi50-static.yaml"
+        if mode == "dhcp":
+            subprocess.run(["sudo", "-n", "rm", "-f", np_path], capture_output=True, text=True, check=False)
+            r = subprocess.run(["sudo", "-n", "netplan", "apply"], capture_output=True, text=True, check=False)
+            return {"ok": r.returncode == 0, "message": "Da khoi phuc IP Dong (DHCP)!" if r.returncode == 0 else (r.stderr or "Loi netplan apply")}
+        if not re.match(r"^[a-zA-Z0-9_.-]+$", iface):
+            return {"ok": False, "message": "Ten interface mang khong hop le."}
+        if not re.match(r"^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$", cidr) or not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", gw):
+            return {"ok": False, "message": "IP/CIDR hoac Gateway khong hop le (vd: 192.168.1.50/24)."}
+        dns_list = [x.strip() for x in dns.split(",") if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", x.strip())] or ["8.8.8.8", "1.1.1.1"]
+        yaml_txt = f"network:\n  version: 2\n  ethernets:\n    {iface}:\n      dhcp4: false\n      addresses: [{cidr}]\n      routes:\n        - to: default\n          via: {gw}\n      nameservers:\n        addresses: [{', '.join(dns_list)}]\n"
+        r_w = subprocess.run(["sudo", "-n", "tee", np_path], input=yaml_txt, text=True, capture_output=True, check=False)
+        if r_w.returncode != 0:
+            return {"ok": False, "message": f"Khong ghi duoc {np_path}: {r_w.stderr}"}
+        r_a = subprocess.run(["sudo", "-n", "netplan", "apply"], capture_output=True, text=True, check=False)
+        return {"ok": r_a.returncode == 0, "message": f"Da dat IP Tinh {cidr}!" if r_a.returncode == 0 else (r_a.stderr or "Loi netplan apply")}
+    if cmd == "download_model":
+        url = str(payload.get("url", "") or "").strip()
+        confirm_txt = str(payload.get("confirm", "") or "").strip()
+        if confirm_txt.lower() != "yes":
+            return {"ok": False, "message": "Bat buoc nhap xac nhan 'yes' truoc khi tai model!"}
+        if not url:
+            return {"ok": False, "message": "Link tai model dang trong."}
+        try:
+            _normalize_dl_url(url, str(payload.get("filename", "") or "").strip())
+        except ValueError as ex:
+            return {"ok": False, "message": str(ex)}
+        with DOWNLOAD_LOCK:
+            if DOWNLOAD_STATE.get("running"):
+                return {"ok": False, "message": "Dang tai 1 file khac, vui long cho."}
+            DOWNLOAD_STATE["running"] = True
+            DOWNLOAD_STATE["pct"] = 0.0
+            DOWNLOAD_STATE["message"] = "Dang kiem tra link & khoi tao tai model..."
+        dirs = load_model_dirs()
+        target_dir = os.path.expanduser(str(payload.get("target_dir", "") or "").strip()) or (dirs[0] if dirs else DEFAULT_SCAN_DIRS[0])
+        threading.Thread(
+            target=_download_worker,
+            args=(url, target_dir, str(payload.get("filename", "") or "").strip(), str(payload.get("hf_token", "") or "").strip(), confirm_txt),
+            daemon=True,
+        ).start()
+        return {"ok": True, "message": f"Dang kiem tra link & tai ngam vao {target_dir}..."}
+    if cmd == "set_cloudflare":
+        return apply_cf_config(
+            str(payload.get("action", "setup")),
+            str(payload.get("cmd_or_token", "")),
+            str(payload.get("domain", "")),
+            int(payload.get("click_count", 0) or 0),
+            str(payload.get("confirm_text", "") or ""),
+            str(payload.get("run_mode", "service") or "service"),
+        )
+    if cmd == "system_power":
+        return apply_system_power(
+            str(payload.get("action", "")),
+            int(payload.get("click_count", 0) or 0),
+            str(payload.get("confirm_text", "") or ""),
+        )
     return {"ok": False, "message": f"Lenh khong ho tro: {cmd}"}
+
+
+PUBLIC_URL_FILE = os.path.join(HOME, ".mi50_public_url.txt")
+
+
+def _parse_cf_input(cmd_or_token: str, public_domain: str = "") -> tuple:
+    raw = str(cmd_or_token or "").strip()
+    dom = str(public_domain or "").strip()
+    if dom:
+        dom = re.sub(r"^https?://", "", dom, flags=re.IGNORECASE).split("/")[0].strip().lower()
+        if any(c.isspace() for c in dom) or not re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", dom):
+            raise ValueError("Ten mien cong khai phai viet lien khong dau cach (vd: llm.tenmiencuaban.com).")
+    if not raw:
+        return "", dom
+    tok = ""
+    m_ey = re.search(r"\b(eyJ[a-zA-Z0-9_=-]{16,})\b", raw)
+    if m_ey:
+        tok = m_ey.group(1)
+    else:
+        m_flag = re.search(r"--token(?:=|\s+)[\"']?([a-zA-Z0-9_=-]{20,})[\"']?", raw)
+        if m_flag:
+            tok = m_flag.group(1)
+        else:
+            ps = [x.strip("\"'") for x in raw.split() if x.strip()]
+            if len(ps) == 1 and re.match(r"^[a-zA-Z0-9_=-]{20,}$", ps[0]):
+                tok = ps[0]
+            else:
+                for i, p in enumerate(ps):
+                    if p == "install" and i + 1 < len(ps) and re.match(r"^[a-zA-Z0-9_=-]{20,}$", ps[i + 1]):
+                        tok = ps[i + 1]
+                        break
+    if not tok:
+        if "pkg.cloudflare.com" in raw or "apt-get install cloudflared" in raw:
+            raise ValueError("Ban moi dan Buoc 1 (Install cloudflared). Hay dan them lenh Buoc 2 ('sudo cloudflared service install ...') hoac Buoc 3 ('cloudflared tunnel run --token ...')!")
+        raise ValueError("Khong tim thay Cloudflare Tunnel Token hop le (Buoc 2 'sudo cloudflared service install ...', Buoc 3 'cloudflared tunnel run --token ...' hoac token).")
+    return tok, dom
+
+
+def get_cf_status() -> dict:
+    pub = _read_str(PUBLIC_URL_FILE, "")
+    installed, active = False, False
+    try:
+        installed = subprocess.run(["which", "cloudflared"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        active = subprocess.run(["systemctl", "is-active", "cloudflared.service"], capture_output=True, text=True, check=False).stdout.strip() == "active"
+        if not active:
+            active = subprocess.run(["pgrep", "-x", "cloudflared"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
+    except Exception:
+        pass
+    return {"installed": installed, "active": active, "public_url": pub}
+
+
+def apply_cf_config(action: str, cmd_or_token: str = "", public_domain: str = "", click_count: int = 0, confirm_text: str = "", run_mode: str = "service") -> dict:
+    act = str(action or "setup").strip().lower()
+    rmode = str(run_mode or "service").strip().lower()
+    if rmode not in ("service", "manual"):
+        rmode = "service"
+    if act == "wipe":
+        if int(click_count or 0) < 5 or str(confirm_text or "").strip().lower() != "yes":
+            return {"ok": False, "message": "Bat buoc bam Xoa trang du 5 lan (5/5) va nhap chinh xac 'yes' de xoa cai dat Cloudflare!"}
+        wipe_sc = """
+systemctl stop cloudflared.service mi50-cloudflared.service 2>/dev/null || true
+systemctl disable cloudflared.service mi50-cloudflared.service 2>/dev/null || true
+cloudflared service uninstall >/dev/null 2>&1 || true
+pkill -9 -x cloudflared 2>/dev/null || true
+rm -rf /etc/systemd/system/cloudflared.service.d /etc/systemd/system/cloudflared.service /etc/systemd/system/mi50-cloudflared.service /etc/cloudflared /etc/apt/sources.list.d/cloudflared.list /usr/share/keyrings/cloudflare-main.gpg 2>/dev/null || true
+systemctl daemon-reload 2>/dev/null || true
+"""
+        subprocess.run(["sudo", "-n", "bash", "-c", wipe_sc], capture_output=True, text=True, check=False)
+        for p in (PUBLIC_URL_FILE, os.path.join(HOME, "mi50_cloudflared_run.sh"), os.path.join(HOME, "mi50_cloudflared.log")):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        import shutil
+        cf_home_dir = os.path.join(HOME, ".cloudflared")
+        if os.path.isdir(cf_home_dir):
+            shutil.rmtree(cf_home_dir, ignore_errors=True)
+        return {"ok": True, "message": "Da XOA TRANG toan bo cai dat Cloudflare Tunnel cu! San sang cai Tunnel moi.", "cloudflare": get_cf_status()}
+    if act == "skip":
+        try:
+            if os.path.isfile(PUBLIC_URL_FILE):
+                os.remove(PUBLIC_URL_FILE)
+        except OSError:
+            pass
+        subprocess.run(["sudo", "-n", "bash", "-c", "systemctl stop cloudflared.service 2>/dev/null || true; systemctl disable cloudflared.service 2>/dev/null || true; pkill -9 -x cloudflared 2>/dev/null || true"], capture_output=True, text=True, check=False)
+        return {"ok": True, "message": "Da bo qua Cloudflare Tunnel (Chi dung IP LAN).", "cloudflare": get_cf_status()}
+    try:
+        tok, dom = _parse_cf_input(cmd_or_token, public_domain)
+    except ValueError as ex:
+        return {"ok": False, "message": str(ex)}
+    if not tok:
+        return {"ok": False, "message": "Chua nhap Token hoac cau lenh Buoc 2 / Buoc 3 Cloudflare."}
+    q_tok = "'" + tok.replace("'", "'\"'\"'") + "'"
+    install_step1 = """
+if ! command -v cloudflared >/dev/null 2>&1; then
+  mkdir -p --mode=0755 /usr/share/keyrings
+  if curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null && \\
+     echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | tee /etc/apt/sources.list.d/cloudflared.list >/dev/null && \\
+     apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y cloudflared; then
+    true
+  else
+    wget -q -O /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+    dpkg -i /tmp/cloudflared.deb && rm -f /tmp/cloudflared.deb
+  fi
+fi
+"""
+    if rmode == "manual":
+        sc = f"""set -e
+{install_step1}
+systemctl stop cloudflared.service 2>/dev/null || true
+systemctl disable cloudflared.service 2>/dev/null || true
+cloudflared service uninstall >/dev/null 2>&1 || true
+pkill -9 -x cloudflared 2>/dev/null || true
+"""
+        r = subprocess.run(["sudo", "-n", "bash", "-c", sc], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            return {"ok": False, "message": f"Loi cai cloudflared: {(r.stderr or r.stdout or 'Can quyen sudo').strip()[:260]}"}
+        run_sh = os.path.join(HOME, "mi50_cloudflared_run.sh")
+        log_sh = os.path.join(HOME, "mi50_cloudflared.log")
+        with open(run_sh, "w", encoding="utf-8") as rf:
+            rf.write(f"#!/bin/bash\nexec cloudflared tunnel --protocol http2 run --token {q_tok}\n")
+        os.chmod(run_sh, 0o700)
+        subprocess.Popen(["nohup", "bash", run_sh], stdout=open(log_sh, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
+    else:
+        sc = f"""set -e
+{install_step1}
+pkill -9 -x cloudflared 2>/dev/null || true
+cloudflared service uninstall >/dev/null 2>&1 || true
+cloudflared service install {q_tok}
+mkdir -p /etc/systemd/system/cloudflared.service.d
+cat <<'CFCONF' > /etc/systemd/system/cloudflared.service.d/http2.conf
+[Service]
+Environment="TUNNEL_TRANSPORT_PROTOCOL=http2"
+Restart=always
+RestartSec=3
+CFCONF
+systemctl daemon-reload && systemctl enable --now cloudflared.service && systemctl restart cloudflared.service
+"""
+        r = subprocess.run(["sudo", "-n", "bash", "-c", sc], capture_output=True, text=True, check=False)
+        if r.returncode != 0:
+            return {"ok": False, "message": f"Loi cai cloudflared: {(r.stderr or r.stdout or 'Can quyen sudo').strip()[:260]}"}
+    if dom:
+        try:
+            with open(PUBLIC_URL_FILE, "w", encoding="utf-8") as f:
+                f.write(f"https://{dom}\n")
+        except Exception:
+            pass
+    return {"ok": True, "message": f"Da ket noi Cloudflare Tunnel ({'Manual --token' if rmode == 'manual' else 'Service'}, {'https://' + dom if dom else 'HTTP2'})!", "cloudflare": get_cf_status()}
+
+
+def apply_system_power(action: str, click_count: int = 0, confirm_text: str = "") -> dict:
+    act = str(action or "").strip().lower()
+    if act not in ("reboot", "shutdown"):
+        return {"ok": False, "message": "Lenh nguon khong hop le (chi ho tro 'reboot' hoac 'shutdown')."}
+    if int(click_count or 0) < 3 or str(confirm_text or "").strip().lower() != "yes":
+        return {"ok": False, "message": "Bat buoc bam nut du 3 lan (3/3) va nhap chinh xac 'yes' de Xac nhan!"}
+    target = "reboot" if act == "reboot" else "poweroff"
+    is_root = os.geteuid() == 0 if hasattr(os, "geteuid") else False
+    if not is_root:
+        c1 = subprocess.run(["sudo", "-n", "-l", "/usr/bin/systemctl", target], capture_output=True, text=True, check=False)
+        c2 = subprocess.run(["sudo", "-n", "-l", "/bin/systemctl", target], capture_output=True, text=True, check=False)
+        c3 = subprocess.run(["sudo", "-n", "-l", "/bin/systemctl"], capture_output=True, text=True, check=False)
+        if c1.returncode != 0 and c2.returncode != 0 and c3.returncode != 0:
+            return {"ok": False, "message": "Chua co quyen sudo NOPASSWD cho systemctl reboot/poweroff (/etc/sudoers.d/mi50-ai)."}
+    delay_sh = f"sleep 1.2; pkill -TERM -x llama-server 2>/dev/null || true; sleep 0.4; systemctl {target}"
+    cmd = ["nohup", "bash", "-c", delay_sh] if is_root else ["sudo", "-n", "nohup", "bash", "-c", delay_sh]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    label = "KHOI DONG LAI MAY CHU (Reboot)" if act == "reboot" else "TAT MAY CHU (Shutdown)"
+    return {"ok": True, "message": f"Dang thuc hien {label} sau 2 giay... Vui long doi may xu ly!"}
+
+
+def get_net_status() -> dict:
+    info = {"mode": "dhcp", "ip": get_ip(), "iface": "", "gateway": "", "cidr": "", "dns": "8.8.8.8,1.1.1.1"}
+    try:
+        rt = subprocess.check_output(["ip", "-4", "route", "show", "default"], text=True, stderr=subprocess.DEVNULL)
+        for ln in rt.splitlines():
+            ps = ln.split()
+            if "via" in ps:
+                info["gateway"] = ps[ps.index("via") + 1]
+            if "dev" in ps:
+                info["iface"] = ps[ps.index("dev") + 1]
+                break
+        if info["iface"]:
+            ao = subprocess.check_output(["ip", "-4", "addr", "show", "dev", info["iface"]], text=True, stderr=subprocess.DEVNULL)
+            mc = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+/\d+)", ao)
+            if mc:
+                info["cidr"] = mc.group(1)
+        if os.path.isfile("/etc/netplan/99-mi50-static.yaml"):
+            info["mode"] = "static"
+    except Exception:
+        pass
+    return info
 
 
 class CtrlHandler(BaseHTTPRequestHandler):
@@ -595,6 +1000,8 @@ class CtrlHandler(BaseHTTPRequestHandler):
                 logs = subprocess.check_output(["tail", "-n", "25", LOG_FILE], text=True, errors="replace")
             self._send_json({
                 "ip": get_ip(),
+                "network": get_net_status(),
+                "cloudflare": get_cf_status(),
                 "ram_free_gb": get_ram_free_gb(),
                 "gpus": gpus,
                 "model_dirs": load_model_dirs(),
@@ -605,6 +1012,7 @@ class CtrlHandler(BaseHTTPRequestHandler):
                 "default_model": load_default_model_cfg(),
                 "fan": get_fan_status(),
                 "power_cfg": load_power_cfg(),
+                "download": dict(DOWNLOAD_STATE),
                 "logs": logs,
             })
             return

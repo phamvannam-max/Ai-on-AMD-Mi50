@@ -4,37 +4,48 @@ set -e
 # 01_setup_rocm_llamacpp.sh - Cai ROCm 6.3 (--no-dkms), llama.cpp (gfx906) & Go
 # ==============================================================================
 
-if [ "$(id -u)" -eq 0 ]; then
-  echo "[!] Hay chay bang user thuong (co sudo), khong chay truc tiep bang root."
-  exit 1
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+  SUDO="sudo"
+fi
+OS_ID="ubuntu"
+OS_CODE="jammy"
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+  OS_ID="${ID:-ubuntu}"
+  OS_CODE="${VERSION_CODENAME:-jammy}"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
 
-echo "[1/5] Cai dat goi he thong, Python3, lm-sensors & Go..."
-sudo apt-get update
-sudo apt-get install -y wget curl git cmake build-essential pkg-config \
-  libcurl4-openssl-dev python3 psmisc lm-sensors golang-go
+echo "[1/5] Cai dat goi he thong ($OS_ID $OS_CODE), Python3, lm-sensors & Go..."
+$SUDO apt-get update
+DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y wget curl git cmake build-essential pkg-config \
+  libcurl4-openssl-dev python3 psmisc lm-sensors golang-go sudo
 
 echo "[2/5] Cau hinh GRUB, modprobe amdgpu & nct6775 cho Main X99..."
 if [ -f "$PROJ_ROOT/python_ctrl/09_mi50_boot_guardian.py" ]; then
-  sudo python3 "$PROJ_ROOT/python_ctrl/09_mi50_boot_guardian.py" --install || true
+  $SUDO python3 "$PROJ_ROOT/python_ctrl/09_mi50_boot_guardian.py" --install || true
 fi
-echo "nct6775" | sudo tee /etc/modules-load.d/mi50-fan.conf >/dev/null
-sudo modprobe nct6775 || true
+echo "nct6775" | $SUDO tee /etc/modules-load.d/mi50-fan.conf >/dev/null
+$SUDO modprobe nct6775 || true
 
-echo "[3/5] Cai dat ROCm 6.3 (--no-dkms) chuan cho AMD MI50 gfx906..."
-if command -v hipcc >/dev/null 2>&1 && command -v rocm-smi >/dev/null 2>&1; then
-  echo "-> Da co san hipcc & rocm-smi."
+echo "[3/5] Cai dat ROCm chuan cho AMD MI50 gfx906 (giu nguyen kernel driver)..."
+if command -v hipcc >/dev/null 2>&1 && (command -v rocm-smi >/dev/null 2>&1 || command -v rocminfo >/dev/null 2>&1); then
+  echo "-> Da co san hipcc & ROCm."
+elif [ "$OS_ID" = "debian" ] && apt-cache show hipcc >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y hipcc rocminfo libhipblas-dev librocblas-dev || true
 else
+  ROCM_CODE="jammy"
+  [ "$OS_ID" = "ubuntu" ] && [ "$OS_CODE" = "noble" ] && ROCM_CODE="noble"
   cd /tmp
-  wget -O amdgpu-install_6.3.deb https://repo.radeon.com/amdgpu-install/6.3/ubuntu/jammy/amdgpu-install_6.3.60300-1_all.deb
-  sudo apt-get install -y --allow-downgrades ./amdgpu-install_6.3.deb
-  sudo apt-get update
-  sudo amdgpu-install -y --usecase=rocm,hip --no-dkms
+  wget -O amdgpu-install_6.3.deb "https://repo.radeon.com/amdgpu-install/6.3/ubuntu/${ROCM_CODE}/amdgpu-install_6.3.60300-1_all.deb"
+  DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --allow-downgrades ./amdgpu-install_6.3.deb
+  $SUDO apt-get update
+  DEBIAN_FRONTEND=noninteractive $SUDO amdgpu-install -y --usecase=rocm,hip --no-dkms
 fi
-sudo usermod -a -G render,video "$USER"
+$SUDO usermod -a -G render,video "$USER" 2>/dev/null || true
 
 if ! grep -q "HSA_OVERRIDE_GFX_VERSION=9.0.6" ~/.bashrc; then
   cat <<'ENVEOF' >> ~/.bashrc

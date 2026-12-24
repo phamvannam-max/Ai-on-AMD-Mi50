@@ -1,4 +1,4 @@
-# `mi50_ai_local_share_github` — Hệ thống AI Local AMD MI50 (`gfx906`) Lai Go + Python
+# `buid_mi50_ai_local` — Hệ thống AI Local AMD MI50 (`gfx906`) Lai Go + Python
 
 Bộ cài đặt & điều khiển AI Local tối ưu cho **1–N card AMD Radeon Instinct MI50 / Radeon Pro VII (`1002:66a1`, 16GB HBM2)** trên **Ubuntu 22.04 (Main X99)**, dùng kiến trúc lai:
 - **Go Gateway (`go_gateway/`, cổng `:8000`):** Web Console, OpenAI API `/v1/*` và **SSE Token Reverse-Proxy tốc độ cao (`FlushInterval: -1`)** nối thẳng `llama-server (:1234)`, tối thiểu hóa độ trễ khi stream token cho **DeepSeek Harness**.
@@ -35,7 +35,8 @@ flowchart LR
    - **Quản lý API Key & Token Ledger bằng Go (`~/.mi50_api_tokens.txt`):** Tạo danh sách API Key con kèm **Tên ghi chú** & **Giới hạn Token**, Go tự động đếm `Input / Cache / Output` token trên luồng SSE/JSON, khóa `429`/`403` khi hết hạn mức hoặc bị khóa, tải xuống file `.txt`, và **phân quyền cứng Admin (chọn/bật/tắt model) vs Tài khoản con (chỉ dùng AI & xem token)**.
    - **Giám sát card MI50 & Làm mát Main X99:** Hiển thị VRAM, Edge/Junction/HBM2 °C, `Watt / Cap W`, tốc độ khe PCIe; cho phép đổi chế độ quạt X99 (`auto` / `cool` / `quiet` / `manual %`) và đặt trần công suất (`120W` / `150W` / `170W` / `190W`) ngay trên Web.
 2. **Chọn mô hình chạy mặc định khi mở máy (`autostart`):** Lưu tại `~/.mi50_default_model.json`, tự nạp ngay sau khi máy khởi động xong.
-3. **Cài đặt nhanh từ Windows bằng SSH:** Chạy **`CAI_DAT_HE_THONG_MOI.bat`** (giao diện theo dõi `%` tiến độ, chọn tên máy/IP/user/mật khẩu, hỗ trợ Ubuntu & Debian kèm âm thanh báo khi xong) hoặc dùng `windows_deploy/DEPLOY_TO_UBUNTU.bat`.
+3. **Cài đặt & Cập nhật qua Windows bằng SSH:** Dùng `CAI_DAT_HE_THONG_MOI.bat` (giao diện có thanh tiến độ % & âm thanh báo) hoặc `windows_deploy/DEPLOY_TO_UBUNTU.bat` (đẩy mã nguồn, tự `go build` và cài/bật dịch vụ).
+   - Dùng `mat_khau.bat` để đặt/đổi mật khẩu quản trị (`ac.db`, bắt buộc xác minh Tên máy tính + IP + Mật khẩu máy tính).
 4. **Link API Copy nhanh & YAML cho DeepSeek Harness:** Hiển thị sẵn URL `/v1`, `/v1/models`, kiểm tra ngưỡng `contextWindow - maxTokens >= 65536` và copy nhanh YAML cấu hình `cordis.patch.yml`.
 
 ---
@@ -43,13 +44,14 @@ flowchart LR
 ## 3. Hướng dẫn cài đặt nhanh
 
 ### Cách A — Cài & triển khai từ máy Windows (cùng mạng LAN qua SSH)
-1. Nhấn đúp **`CAI_DAT_HE_THONG_MOI.bat`** ở thư mục gốc -> nhập **Tên máy**, **IP Ubuntu/Debian**, **User SSH**, **Mật khẩu** -> bấm **Xác nhận & Bắt đầu Cài đặt** (tự cài `paramiko`, hiển thị tiến độ `%`, từng phần đang cài và phát âm thanh khi xong).
-2. Hoặc dùng CLI: chạy `windows_deploy\INSTALL_WINDOWS.bat` rồi `windows_deploy\DEPLOY_TO_UBUNTU.bat` (lưu cấu hình cục bộ tại `windows_deploy/config.local.json`, không đẩy khi chia sẻ mã nguồn).
-3. Sau này khi cần nâng cấp, chỉ cần tải lại file thay thế hoặc chạy lại `CAI_DAT_HE_THONG_MOI.bat` (chế độ cài nhanh Services).
+1. Cài `paramiko` lần đầu: chạy `windows_deploy\INSTALL_WINDOWS.bat`.
+2. Chạy `windows_deploy\DEPLOY_TO_UBUNTU.bat`, nhập **IP Ubuntu**, **User SSH**, **Mật khẩu SSH** của máy bạn (được lưu riêng cục bộ vào `windows_deploy/config.local.json`, không đẩy khi chia sẻ mã nguồn).
+3. Chọn `[3]` cho máy Ubuntu mới tinh (hoặc `[1]` nếu máy đã có ROCm 6.3 + `llama.cpp`).
+4. Khi cần triển khai hoặc cập nhật lại lên máy mới, chỉ cần mở `CAI_DAT_HE_THONG_MOI.bat` (hoặc chạy `windows_deploy\DEPLOY_TO_UBUNTU.bat`).
 
 ### Cách B — Cài trực tiếp trên máy Ubuntu
 ```bash
-cd ~/mi50_ai_local_share_github
+cd ~/buid_mi50_ai_local
 chmod +x scripts/*.sh python_ctrl/*.py
 bash ./scripts/INSTALL_ALL_ON_UBUNTU.sh
 ```
@@ -60,22 +62,26 @@ bash ./scripts/INSTALL_ALL_ON_UBUNTU.sh
 ## 4. Mở truy cập Internet an toàn qua Cloudflare Tunnel (Tùy chọn)
 Xem hướng dẫn chi tiết từng bước (dùng tên miền riêng của bạn) tại: [CLOUDFLARE_TUNNEL_GUIDE.md](CLOUDFLARE_TUNNEL_GUIDE.md) hoặc chạy trực tiếp trên Ubuntu:
 ```bash
-bash ~/mi50_ai_local_share_github/scripts/04_setup_cloudflare_tunnel.sh
+bash ~/buid_mi50_ai_local/scripts/04_setup_cloudflare_tunnel.sh
 ```
 
 ---
 
-## 5. Đưa dự án lên GitHub (Chia sẻ công khai)
-Thư mục `mi50_ai_local_share_github` và tệp nén `mi50_ai_local_share_github.zip` đã được lọc sạch thông tin cá nhân/IP nội bộ (`config.local.json`, `.env`, `.mi50_api_tokens.txt` đã nằm trong `.gitignore`).
+## 5. Checklist BIOS Main X99 & Sửa lỗi Khó khởi động / Không nhận đủ card MI50
 
-Để đẩy lên GitHub:
-```bash
-cd mi50_ai_local_share_github
-git init
-git branch -M main
-git add .
-git commit -m "MI50 AI Local Go+Python Gateway with Token Ledger & Auto-VRAM"
-git remote add origin https://github.com/<USERNAME>/<REPO>.git
-git push -u origin main
-```
-Hoặc kéo thả trực tiếp các file bên trong `mi50_ai_local_share_github` (hoặc giải nén `mi50_ai_local_share_github.zip`) lên giao diện **Upload files** của repository GitHub.
+Khi lắp **2–3+ card AMD MI50 (16GB/32GB VRAM)** trên Main Intel X99, bắt buộc chỉnh đúng các mục BIOS sau để tránh treo POST, không boot được hoặc chỉ nhận 1 card:
+
+1. **`Above 4G Decoding` → `Enabled` (BẮT BUỘC):**
+   - Nếu tắt, main X99 không đủ không gian địa chỉ PCIe 64-bit cho 2–3 card MI50 → máy sẽ treo lúc khởi động lại hoặc chỉ nhận 1 card.
+2. **`Re-Size BAR Support` (nếu BIOS có) → `Disabled`:**
+   - Nhiều BIOS X99 khi bật cả `Above 4G` lẫn `Resizable BAR` sẽ bị treo boot hoặc rớt card khi warm reboot.
+3. **`CSM Support` → `Disabled`:** Chạy thuần UEFI GPT, tránh xung đột Option ROM nhiều card không có cổng hình.
+4. **`PCIe Link Speed` từng khe (`PCIEX16`) → `Gen3`:** Không để `Auto` để tránh tụt tốc độ hoặc lỗi train link khi khởi động lại.
+5. **Thao tác xử lý khi máy khó khởi động lại / rớt mất card:**
+   - Dùng **Tắt máy hẳn (`sudo poweroff`)**, cắt điện/tắt công tắc nguồn **10–15 giây** cho tụ nguồn xả sạch rồi bật lại (**Cold Boot** ổn định hơn hẳn warm `reboot` trên X99 + MI50).
+   - **Nguồn 8-pin riêng cho từng card:** Không dùng 1 dây chia nhánh chữ Y cho 2 card MI50 (`190W/card`); kiểm tra cắm chặt card vào khe PCIe.
+   - Kiểm tra nhanh trên Ubuntu:
+     ```bash
+     sudo python3 ~/mi50_ai_local/python_ctrl/09_mi50_boot_guardian.py --status
+     sudo python3 ~/mi50_ai_local/python_ctrl/09_mi50_boot_guardian.py --rescan
+     ```

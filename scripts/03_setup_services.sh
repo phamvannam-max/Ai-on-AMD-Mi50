@@ -4,9 +4,9 @@ set -e
 # 03_setup_services.sh - Bien dich Go Gateway (:8000) & cai systemd services
 # ==============================================================================
 
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-  SUDO="sudo"
+if [ "$(id -u)" -eq 0 ]; then
+  echo "[!] Hay chay bang user thuong (co sudo)."
+  exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
 
 echo "[1/4] Kiem tra & cai Go neu chua co..."
 if ! command -v go >/dev/null 2>&1; then
-  $SUDO apt-get update && DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y golang-go
+  sudo apt-get update && sudo apt-get install -y golang-go
 fi
 
 echo "[2/4] Bien dich Go Gateway -> $PROJ_ROOT/go_gateway/mi50-gateway..."
@@ -23,11 +23,11 @@ go build -o mi50-gateway .
 chmod +x mi50-gateway
 
 echo "[3/4] Cap quyen sudo NOPASSWD cho dieu khien power1_cap & systemctl..."
-echo "$USER ALL=(ALL) NOPASSWD: /usr/bin/tee /sys/bus/pci/devices/*/hwmon/hwmon*/power1_cap, /bin/systemctl" | $SUDO tee /etc/sudoers.d/mi50-ai >/dev/null
-$SUDO chmod 440 /etc/sudoers.d/mi50-ai
+echo "$USER ALL=(ALL) NOPASSWD: /usr/bin/tee /sys/bus/pci/devices/*/hwmon/hwmon*/power1_cap, /bin/systemctl, /usr/bin/systemctl" | sudo tee /etc/sudoers.d/mi50-ai >/dev/null
+sudo chmod 440 /etc/sudoers.d/mi50-ai
 
 echo "[4/4] Cai & bat systemd services (Go Gateway :8000 + Python HW Ctrl :8001 + Fan X99 + Guardian)..."
-$SUDO tee /etc/systemd/system/mi50-hw-ctrl.service >/dev/null <<EOF
+sudo tee /etc/systemd/system/mi50-hw-ctrl.service >/dev/null <<EOF
 [Unit]
 Description=MI50 Python Hardware Controller & Auto-VRAM (:8001)
 After=network-online.target mi50-boot-guardian.service
@@ -43,7 +43,7 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-$SUDO tee /etc/systemd/system/mi50-gateway.service >/dev/null <<EOF
+sudo tee /etc/systemd/system/mi50-gateway.service >/dev/null <<EOF
 [Unit]
 Description=MI50 Go High-Speed Web & SSE API Gateway (:8000)
 After=network-online.target mi50-hw-ctrl.service
@@ -59,7 +59,7 @@ RestartSec=2
 WantedBy=multi-user.target
 EOF
 
-$SUDO tee /etc/systemd/system/mi50-fan.service >/dev/null <<EOF
+sudo tee /etc/systemd/system/mi50-fan.service >/dev/null <<EOF
 [Unit]
 Description=MI50 Main X99 PWM Fan & 190W Thermal Guard
 After=network.target
@@ -77,12 +77,12 @@ WantedBy=multi-user.target
 EOF
 
 if [ -f "$PROJ_ROOT/python_ctrl/09_mi50_boot_guardian.py" ]; then
-  $SUDO python3 "$PROJ_ROOT/python_ctrl/09_mi50_boot_guardian.py" --install || true
+  sudo python3 "$PROJ_ROOT/python_ctrl/09_mi50_boot_guardian.py" --install || true
 fi
 
-$SUDO systemctl daemon-reload
-$SUDO systemctl enable --now mi50-fan.service mi50-hw-ctrl.service mi50-gateway.service
-$SUDO systemctl restart mi50-fan.service mi50-hw-ctrl.service mi50-gateway.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now mi50-fan.service mi50-hw-ctrl.service mi50-gateway.service
+sudo systemctl restart mi50-fan.service mi50-hw-ctrl.service mi50-gateway.service
 sleep 2
 
 LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

@@ -27,6 +27,11 @@ LOCAL_LLAMA_PORT = int(os.environ.get("LOCAL_LLAMA_PORT", "1234"))
 HOME = os.path.expanduser("~")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LLAMA_SERVER = os.path.join(HOME, "mi50_rocm_engine", "llama.cpp", "build", "bin", "llama-server")
+LLAMA_SERVER_GFX906 = os.path.join(HOME, "mi50_rocm_engine", "llama.cpp-gfx906", "build", "bin", "llama-server")
+LLAMA_SERVER_VULKAN = os.path.join(HOME, "mi50_rocm_engine", "llama.cpp-vulkan", "build", "bin", "llama-server")
+VLLM_DOCKER_IMAGE = os.environ.get("MI50_VLLM_IMAGE", "nalanzeyu/vllm-gfx906:latest")
+VLLM_CONTAINER_NAME = "mi50-vllm-tp"
+VALID_ENGINE_MODES = ("rocm_gfx906", "vllm_tp", "vulkan")
 LOG_FILE = os.path.join(HOME, "mi50_server.log")
 
 DEFAULT_MODEL_FILE = os.path.join(HOME, ".mi50_default_model.json")
@@ -468,7 +473,7 @@ def stop_llama():
     global _LLAMA_PROC
     if _LLAMA_PROC and _LLAMA_PROC.poll() is None:
         _LLAMA_PROC.terminate()
-    subprocess.run(["bash", "-c", f"pkill -9 -f 'llama-server.*--port {LOCAL_LLAMA_PORT}' 2>/dev/null || true; fuser -k {LOCAL_LLAMA_PORT}/tcp 2>/dev/null || true"], check=False)
+    subprocess.run(["bash", "-c", f"docker rm -f {VLLM_CONTAINER_NAME} 2>/dev/null || true; pkill -9 -f 'llama-server.*--port {LOCAL_LLAMA_PORT}' 2>/dev/null || true; fuser -k {LOCAL_LLAMA_PORT}/tcp 2>/dev/null || true"], check=False)
     time.sleep(0.8)
 
 
@@ -477,8 +482,9 @@ def start_model(payload: dict) -> dict:
     mp = str(payload.get("model_path", "")).strip()
     if not os.path.isfile(mp):
         return {"ok": False, "message": f"Khong thay file model: {mp}"}
-    if not os.path.isfile(LLAMA_SERVER):
-        return {"ok": False, "message": f"Chua thay {LLAMA_SERVER}"}
+    engine_mode = str(payload.get("engine_mode", "rocm_gfx906")).strip().lower()
+    if engine_mode not in VALID_ENGINE_MODES:
+        engine_mode = "rocm_gfx906"
 
     stop_llama()
     gpus = get_gpus()
@@ -497,9 +503,44 @@ def start_model(payload: dict) -> dict:
     sm = sm if sm in VALID_SPLIT_MODES else "layer"
     cr = max(0, int(payload.get("cache_reuse", 512) if payload.get("cache_reuse") is not None else 512))
 
+    if engine_mode == "vllm_tp":
+        if subprocess.run(["which", "docker"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            return {"ok": False, "message": "Chua cai Docker cho Che do 2 (vLLM gfx906 TP). Chay: bash ./scripts/12_setup_3_engine_modes.sh --vllm"}
+        tp_n = max(1, len(sel_gpus))
+        m_dir, m_file = os.path.dirname(mp), os.path.basename(mp)
+        d_cmd = [
+            "docker", "run", "-d", "--rm", "--name", VLLM_CONTAINER_NAME,
+            "--shm-size=8g",
+            "--device=/dev/kfd", "--device=/dev/dri", "--group-add", "video", "--group-add", "render",
+            "--ipc=host", "--network=host", "-v", f"{m_dir}:/models:ro",
+            "-e", "HSA_OVERRIDE_GFX_VERSION=9.0.6", "-e", "HSA_ENABLE_SDMA=0",
+            "-e", f"HIP_VISIBLE_DEVICES={hip_str}", "-e", f"ROCR_VISIBLE_DEVICES={hip_str}",
+            VLLM_DOCKER_IMAGE, "vllm", "serve", f"/models/{m_file}", "--served-model-name", m_file,
+            "--dtype", "float16",
+            "--tensor-parallel-size", str(tp_n), "--max-model-len", str(min(plan["ctx"], 65536)),
+            "--gpu-memory-utilization", "0.88", "--host", "0.0.0.0", "--port", str(LOCAL_LLAMA_PORT),
+        ]
+        r_dk = subprocess.run(d_cmd, capture_output=True, text=True)
+        if r_dk.returncode != 0:
+            return {"ok": False, "message": f"Khong bat duoc vLLM Docker: {(r_dk.stderr or r_dk.stdout)[:260]}"}
+        return {"ok": True, "message": f"[Mode 2: vLLM TP={tp_n}] Dang nap {m_file} ({VLLM_DOCKER_IMAGE}) | GPU={hip_str} | Ctx={min(plan['ctx'], 65536)}"}
+
+    engine_bin = LLAMA_SERVER
+    engine_tag = "Mode 1: ROCm gfx906"
+    if engine_mode == "vulkan":
+        if not os.path.isfile(LLAMA_SERVER_VULKAN):
+            return {"ok": False, "message": f"Chua build Che do 3 (Vulkan RADV) tai {LLAMA_SERVER_VULKAN}. Chay: bash ./scripts/12_setup_3_engine_modes.sh --vulkan"}
+        engine_bin = LLAMA_SERVER_VULKAN
+        engine_tag = "Mode 3: Vulkan RADV"
+    elif os.path.isfile(LLAMA_SERVER_GFX906):
+        engine_bin = LLAMA_SERVER_GFX906
+        engine_tag = "Mode 1: ROCm gfx906 (Fork)"
+    elif not os.path.isfile(LLAMA_SERVER):
+        return {"ok": False, "message": f"Chua thay {LLAMA_SERVER}"}
+
     cmd = [
-        LLAMA_SERVER, "-m", mp, "-ngl", str(plan["ngl"]), "-c", str(plan["ctx"]),
-        "-ctk", eff_kv, "-ctv", eff_kv, "-b", "2048", "-ub", "512",
+        engine_bin, "-m", mp, "-ngl", str(plan["ngl"]), "-c", str(plan["ctx"]),
+        "-ctk", eff_kv, "-ctv", eff_kv, "-b", "2048", "-ub", "512", "--no-mmap",
         "--host", "0.0.0.0", "--port", str(LOCAL_LLAMA_PORT),
         "-t", "12", "-fa", "on" if want_fa else "off", "-np", "1",
     ]
@@ -523,15 +564,15 @@ def start_model(payload: dict) -> dict:
     _LLAMA_PROC = subprocess.Popen(cmd, env=env, stdout=lf, stderr=lf, start_new_session=True)
     for _ in range(25):
         if _LLAMA_PROC.poll() is not None:
-            return {"ok": False, "message": f"llama-server bi thoat som (code {_LLAMA_PROC.returncode}). Xem Log!"}
+            return {"ok": False, "message": f"[{engine_tag}] llama-server bi thoat som (code {_LLAMA_PROC.returncode}). Xem Log!"}
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{LOCAL_LLAMA_PORT}/health", timeout=1) as r:
                 if r.status == 200:
-                    return {"ok": True, "message": f"Da nap {os.path.basename(mp)} | GPU index={hip_str} | split={split_str or 'single'} | Ctx={plan['ctx']} KV={plan['kv']} (~{plan['est_vram_gb']} GB)"}
+                    return {"ok": True, "message": f"[{engine_tag}] Da nap {os.path.basename(mp)} | GPU={hip_str} | split={split_str or 'single'} | Ctx={plan['ctx']} KV={plan['kv']} (~{plan['est_vram_gb']} GB)"}
         except Exception:
             pass
         time.sleep(0.8)
-    return {"ok": True, "message": f"Dang nap {os.path.basename(mp)} (GPU={hip_str}, Ctx={plan['ctx']})... Kiem tra log."}
+    return {"ok": True, "message": f"[{engine_tag}] Dang nap {os.path.basename(mp)} (GPU={hip_str}, Ctx={plan['ctx']})... Kiem tra log."}
 
 
 def load_default_model_cfg() -> dict:
@@ -683,12 +724,21 @@ def handle_command(payload: dict) -> dict:
         return {"ok": True, "message": f"Da xoa thu muc khoi danh sach quet: {p}", "dirs": dirs}
     if cmd == "set_default_model":
         mp = str(payload.get("model_path", "")).strip()
-        if not os.path.isfile(mp):
+        want_en = bool(payload.get("enabled", True))
+        try:
+            delay_s = max(0, min(600, int(payload.get("boot_delay_sec", 30) if payload.get("boot_delay_sec") is not None else 30)))
+        except Exception:
+            delay_s = 30
+        if want_en and not os.path.isfile(mp):
             return {"ok": False, "message": f"Khong thay file model: {mp}"}
-        saved = _save_json(DEFAULT_MODEL_FILE, {**payload, "enabled": True, "model_path": mp})
-        return {"ok": True, "message": f"Da luu {os.path.basename(mp)} lam model mac dinh khi mo may!", "default_model": saved}
+        cur_def = load_default_model_cfg()
+        saved = _save_json(DEFAULT_MODEL_FILE, {**cur_def, **payload, "enabled": want_en, "boot_delay_sec": delay_s, "model_path": mp or cur_def.get("model_path", "")})
+        if not want_en:
+            return {"ok": True, "message": f"Da TAT tu dong nap khi mo may (thoi gian cho: {delay_s}s).", "default_model": saved}
+        return {"ok": True, "message": f"Da BAT mac dinh {os.path.basename(mp)} (cho {delay_s}s sau khi nhan card)!", "default_model": saved}
     if cmd == "clear_default_model":
-        _save_json(DEFAULT_MODEL_FILE, {"enabled": False, "model_path": ""})
+        cur_def = load_default_model_cfg()
+        _save_json(DEFAULT_MODEL_FILE, {**cur_def, "enabled": False})
         return {"ok": True, "message": "Da tat tu dong chay khi mo may."}
     if cmd == "set_fan_cfg":
         mode = str(payload.get("mode", "auto")).strip().lower()
@@ -949,9 +999,11 @@ def apply_system_power(action: str, click_count: int = 0, confirm_text: str = ""
         c3 = subprocess.run(["sudo", "-n", "-l", "/bin/systemctl"], capture_output=True, text=True, check=False)
         if c1.returncode != 0 and c2.returncode != 0 and c3.returncode != 0:
             return {"ok": False, "message": "Chua co quyen sudo NOPASSWD cho systemctl reboot/poweroff (/etc/sudoers.d/mi50-ai)."}
-    delay_sh = f"sleep 1.2; pkill -TERM -x llama-server 2>/dev/null || true; sleep 0.4; systemctl {target}"
-    cmd = ["nohup", "bash", "-c", delay_sh] if is_root else ["sudo", "-n", "nohup", "bash", "-c", delay_sh]
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if is_root:
+        delay_sh = f"sleep 1.2; pkill -TERM -x llama-server 2>/dev/null || true; sleep 0.4; /usr/bin/systemctl {target} || /bin/systemctl {target}"
+    else:
+        delay_sh = f"sleep 1.2; pkill -TERM -x llama-server 2>/dev/null || true; sleep 0.4; sudo -n /usr/bin/systemctl {target} || sudo -n /bin/systemctl {target}"
+    subprocess.Popen(["nohup", "bash", "-c", delay_sh], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     label = "KHOI DONG LAI MAY CHU (Reboot)" if act == "reboot" else "TAT MAY CHU (Shutdown)"
     return {"ok": True, "message": f"Dang thuc hien {label} sau 2 giay... Vui long doi may xu ly!"}
 
@@ -1036,6 +1088,20 @@ class RobustCtrlServer(ThreadingHTTPServer):
 
 def maybe_autostart():
     cfg = load_default_model_cfg()
+    if not cfg.get("enabled") or not cfg.get("model_path"):
+        return
+    try:
+        delay_s = max(0, min(600, int(cfg.get("boot_delay_sec", 30) if cfg.get("boot_delay_sec") is not None else 30)))
+    except Exception:
+        delay_s = 30
+    for _ in range(30):
+        if get_gpus():
+            break
+        time.sleep(2.0)
+    if delay_s > 0:
+        print(f"-> Da nhan card MI50. Cho {delay_s}s truoc khi nap model mac dinh {cfg['model_name']}...", flush=True)
+        time.sleep(delay_s)
+    cfg = load_default_model_cfg()
     if cfg.get("enabled") and get_llama_details()["status"] == "stopped":
         print(f"-> Tu dong nap model mac dinh: {cfg['model_name']}...", flush=True)
         res = start_model(cfg)
@@ -1051,7 +1117,7 @@ def main():
         print(json.dumps({"gpus": gpus, "models": scan_models(gpus)}, indent=2, ensure_ascii=False))
         return
     apply_power_cap(load_power_cfg()["cap_w"])
-    maybe_autostart()
+    threading.Thread(target=maybe_autostart, daemon=True).start()
     print(f"[OK] Python HW Controller san sang tai http://{CTRL_HOST}:{CTRL_PORT}", flush=True)
     RobustCtrlServer((CTRL_HOST, CTRL_PORT), CtrlHandler).serve_forever()
 

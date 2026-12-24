@@ -284,14 +284,48 @@ def update_grub_text(grub_text: str) -> tuple:
 
 
 def stop_gpu_workloads():
-    """Giai phong sach llama-server, LM Studio va dich vu AI truoc khi reset/tat may."""
+    """Giai phong sach llama-server, LM Studio va tien trinh giu /dev/kfd truoc khi reset/tat may."""
     for unit in ("mi50-ai.service", "mi50-ubuntu-agent.service"):
         run_cmd(["systemctl", "stop", unit], timeout=8)
     run_cmd(["bash", "-c", "lms unload --all 2>/dev/null || true; lms daemon down 2>/dev/null || true"], timeout=8)
     run_cmd(["pkill", "-TERM", "-x", "llama-server"], timeout=5)
     time.sleep(1.5)
     run_cmd(["pkill", "-KILL", "-x", "llama-server"], timeout=5)
+    run_cmd(["bash", "-c", "fuser -k -TERM /dev/kfd 2>/dev/null || true"], timeout=5)
     run_cmd(["sync"], timeout=5)
+
+
+def detect_above4g_bar_issue(dmesg_txt: str, cards: list, expected: int) -> str:
+    """Phat hien loi thieu Above 4G Decoding / tran cua so MMIO PCIe BAR hoac rot card sau warm reboot."""
+    healthy = [c for c in cards if c.get("has_vram")]
+    low = (dmesg_txt or "").lower()
+    bar_patterns = (
+        "no compatible bridge window",
+        "failed to assign",
+        "cannot allocate",
+        "not enough mmio",
+        "resource collision",
+        "can't assign",
+        "out of pci mem",
+    )
+    has_bar_err = any(re.search(pat, low) for pat in bar_patterns)
+    if has_bar_err:
+        return (
+            "Phat hien loi cap phat PCIe BAR/MMIO trong kernel! "
+            "Kiem tra BIOS Main X99: bat Above 4G Decoding = Enabled, tat Re-Size BAR = Disabled, "
+            "CSM = Disabled, PCIe = Gen3, roi tat han nguon (poweroff) 15 giay bat lai."
+        )
+    if expected > 0 and len(healthy) < expected:
+        if len(cards) < expected:
+            return (
+                f"Chi thay {len(cards)}/{expected} card MI50 o tang PCIe (card bi an tu BIOS POST). "
+                "Tren X99: bat Above 4G Decoding = Enabled, Re-Size BAR = Disabled, dung Cold Shutdown (tat nguon 15s) thay vi warm reboot, va kiem tra day nguon 8-pin + khe PCIe."
+            )
+        return (
+            f"Thay {len(cards)} card nhung chi {len(healthy)} card nap duoc VRAM. "
+            "Thu chay 'sudo python3 09_mi50_boot_guardian.py --rescan' hoac poweroff 15s bat lai."
+        )
+    return ""
 
 
 def phase_shutdown():
@@ -523,17 +557,44 @@ def phase_boot():
     for c in cards:
         log_msg(f"  -> Card {c['bdf']}: driver={c['driver'] or 'NONE'} | VRAM={c['vram_mib']} MiB | link={c['link']}")
 
-    if len(healthy) >= expected and expected > 0:
+    _, dmesg_out, _ = run_cmd(["bash", "-c", "dmesg | grep -iE '1002|66a1|amdgpu.*(err|fail|psp)|BAR|AER|pcieport|bridge window|cannot allocate' | tail -n 16"], timeout=8)
+    bios_warn = detect_above4g_bar_issue(dmesg_out, cards, expected)
+    state["bios_warning"] = bios_warn
+    save_state(state)
+
+    if len(healthy) >= expected and expected > 0 and not bios_warn:
         log_msg(f"[PASS] San sang {len(healthy)}/{expected} card MI50!")
         return 0
 
-    _, dmesg_out, _ = run_cmd(["bash", "-c", "dmesg | grep -iE '1002|66a1|amdgpu.*(err|fail|psp)|BAR|AER|pcieport' | tail -n 12"], timeout=8)
     log_msg(f"[WARN] Chi nhan {len(healthy)}/{expected} card MI50 sau khi rescan phan mem!")
-    if len(cards) < expected:
-        log_msg("[HUONG DAN] Card bi an ngay tu luc BIOS POST (warm reboot). Hay dung 'sudo poweroff' (doi 10s roi bat lai) va bat Above 4G Decoding + PCIe Gen3 trong BIOS X99.")
+    if bios_warn:
+        log_msg(f"[BIOS-ABOVE4G] {bios_warn}")
     if dmesg_out:
         log_msg("[DMESG]\n" + dmesg_out)
     return 0
+
+
+def phase_rescan():
+    """Quet & phuc hoi nong card MI50 bi rot driver/PCIe ma khong can reboot."""
+    log_msg("=== [RESCAN] Dang thu quet & phuc hoi card MI50 ===")
+    state = load_state()
+    expected = max(1, int(state.get("expected_cards", 0)))
+    cards = scan_mi50_cards()
+    cards = try_pci_recovery(cards, expected)
+    disable_pcie_aspm_l1(cards)
+    eq_info = equalize_pcie_for_x4(cards, state=state)
+    enforce_max_power_cap(cards, max_w=MAX_CARD_POWER_W)
+    healthy = [c for c in cards if c["has_vram"]]
+    _, dmesg_out, _ = run_cmd(["bash", "-c", "dmesg | grep -iE '1002|66a1|amdgpu.*(err|fail|psp)|BAR|AER|pcieport|bridge window|cannot allocate' | tail -n 16"], timeout=8)
+    bios_warn = detect_above4g_bar_issue(dmesg_out, cards, expected)
+    state["last_cards"] = cards
+    state["pcie_equalization"] = eq_info
+    state["bios_warning"] = bios_warn
+    save_state(state)
+    print(f"Detected: {len(cards)} PCI | Healthy: {len(healthy)}/{expected} VRAM OK")
+    if bios_warn:
+        print("[BIOS-ABOVE4G]", bios_warn)
+    return 0 if len(healthy) >= expected else 1
 
 
 def install_all(script_path: str):
@@ -625,6 +686,8 @@ def show_status():
         print("PCIe x4 Sync   : OFF (bang thong cac card dong deu)")
     print(f"Last shutdown  : {state.get('last_shutdown', 'Chua co')}")
     print(f"Last boot      : {state.get('last_boot', 'Chua co')}")
+    if state.get("bios_warning"):
+        print(f"BIOS Warning   : {state['bios_warning']}")
 
 
 def main():
@@ -632,6 +695,7 @@ def main():
     ap.add_argument("--install", action="store_true")
     ap.add_argument("--phase", choices=["boot", "shutdown"])
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--rescan", action="store_true", help="Quet lai PCIe & phuc hoi nong card MI50")
     ap.add_argument("--equalize-pcie", action="store_true", help="Kiem tra & can bang bang thong khi co card PCIe x4")
     ap.add_argument("--reset-count", action="store_true")
     args = ap.parse_args()
@@ -642,6 +706,8 @@ def main():
         sys.exit(phase_boot())
     elif args.phase == "shutdown":
         phase_shutdown()
+    elif args.rescan:
+        sys.exit(phase_rescan())
     elif args.equalize_pcie:
         cards = scan_mi50_cards()
         st = load_state()

@@ -359,7 +359,7 @@ func makeReverseProxy(target *url.URL, stripPrefix string) *httputil.ReverseProx
 	proxy.Transport = &http.Transport{
 		MaxIdleConns:        128,
 		MaxIdleConnsPerHost: 64,
-		IdleConnTimeout:     90 * time.Second,
+		IdleConnTimeout:     2 * time.Second,
 		DisableCompression:  true,
 	}
 	origDirector := proxy.Director
@@ -384,9 +384,9 @@ func makeReverseProxy(target *url.URL, stripPrefix string) *httputil.ReverseProx
 		return nil
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		writeJSON(w, http.StatusBadGateway, map[string]any{
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": map[string]any{
-				"message": fmt.Sprintf("Backend %s chua san sang (%v)", target.Host, err),
+				"message": fmt.Sprintf("Backend %s chua khoi dong hoac dang nap model (%v)", target.Host, err),
 				"type":    "backend_offline",
 			},
 		})
@@ -596,9 +596,9 @@ func main() {
 	srv := &http.Server{
 		Addr:              *listenAddr,
 		Handler:           mux,
-		ReadHeaderTimeout: 15 * time.Second,
+		ReadHeaderTimeout: 30 * time.Second,
 		WriteTimeout:      0, // Allow long SSE inference streams
-		IdleTimeout:       120 * time.Second,
+		IdleTimeout:       0, // Avoid closing persistent sockets out from under cloudflared
 	}
 	log.Printf("[OK] MI50 Go Gateway lang nghe tai %s (Auth=%v | llama=%s | py_ctrl=%s)", *listenAddr, authCfg.Enabled, llamaURL, pyCtrlURL)
 	log.Fatal(srv.ListenAndServe())

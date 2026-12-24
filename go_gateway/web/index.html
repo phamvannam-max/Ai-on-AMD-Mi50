@@ -31,7 +31,39 @@
   table.toktbl{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;}
   table.toktbl th,table.toktbl td{border-bottom:1px solid var(--bd);padding:7px 6px;text-align:left;vertical-align:middle;}
   table.toktbl th{color:var(--mu);font-weight:700;}
+  .ios-wrap{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12px;font-weight:700;color:#e2e8f0;}
+  .ios-sw{position:relative;display:inline-block;width:48px;height:28px;flex-shrink:0;}
+  .ios-sw input{opacity:0;width:0;height:0;position:absolute;}
+  .ios-slider{position:absolute;inset:0;background:#475569;border-radius:999px;transition:background .22s ease;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);}
+  .ios-slider::before{content:"";position:absolute;width:24px;height:24px;left:2px;top:2px;background:#fff;border-radius:50%;box-shadow:0 2px 5px rgba(0,0,0,.35);transition:transform .22s cubic-bezier(.4,0,.2,1);}
+  .ios-sw input:checked + .ios-slider{background:#34c759;}
+  .ios-sw input:checked + .ios-slider::before{transform:translateX(20px);}
+  .ios-st{font-size:11px;min-width:34px;color:#94a3b8;}
+  .ios-st.on{color:#4ade80;}
+  .mode-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:8px;}
+  .mode-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border-radius:10px;border:1px solid var(--bd);background:#0f172a;transition:border-color .2s,background .2s;}
+  .mode-card.active{border-color:#34c759;background:rgba(52,199,89,.09);}
+  .card{transition:opacity .25s ease,filter .25s ease,border-color .25s ease,box-shadow .25s ease;}
+  .wrap.focus-active > .card:not(.focus-lit){opacity:.26;filter:brightness(.58);}
+  .wrap.focus-active > .card:not(.focus-lit):hover{opacity:.72;filter:brightness(.88);}
+  .card.focus-lit{opacity:1;border-color:#38bdf8;box-shadow:0 0 0 1px rgba(56,189,248,.45),0 14px 34px rgba(2,132,199,.24);position:relative;z-index:2;}
+  .focus-sub-lit{border-color:#38bdf8 !important;box-shadow:0 0 0 1px rgba(56,189,248,.4),0 8px 22px rgba(2,132,199,.18);background:#0f1b2e !important;}
+  .mi50-modal{position:fixed;inset:0;background:rgba(2,6,23,.8);backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;z-index:9999;padding:16px;}
+  .mi50-modal-box{max-width:520px;width:100%;background:#0f172a;border:2px solid #34c759;border-radius:16px;padding:26px 24px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.65);}
+  .mi50-modal-box.err{border-color:#ef4444;}
+  .mi50-modal-title{font-size:22px;font-weight:800;color:#4ade80;margin-bottom:10px;}
+  .mi50-modal-box.err .mi50-modal-title{color:#f87171;}
+  .mi50-modal-body{font-size:14px;color:#e2e8f0;line-height:1.65;margin-bottom:20px;word-break:break-word;}
+  .mi50-modal-ok{background:#16a34a;color:#fff;font-size:16px;font-weight:800;padding:12px 44px;border-radius:10px;border:0;cursor:pointer;box-shadow:0 6px 18px rgba(22,163,74,.35);}
+  .mi50-modal-ok:hover{background:#22c55e;}
 </style></head><body>
+<div id="mi50Modal" class="mi50-modal">
+  <div id="mi50ModalBox" class="mi50-modal-box">
+    <div id="mi50ModalTitle" class="mi50-modal-title">DA LOAD XONG MO HINH!</div>
+    <div id="mi50ModalBody" class="mi50-modal-body"></div>
+    <button class="mi50-modal-ok" type="button" onclick="closeLoadModal()">OK</button>
+  </div>
+</div>
 <div class="wrap">
   <div class="card row" style="justify-content:space-between;">
     <div>
@@ -159,7 +191,7 @@
   <div class="card admin-only">
     <div class="row" style="justify-content:space-between;margin-bottom:8px;">
       <h2 style="margin:0;border:0;padding:0;">3. Mo Hinh, Thu Muc, Chia GPU (1,2,3 / Auto), Mac Dinh, Xoa &amp; Tai Model</h2>
-      <button id="btnToggleModels" class="bp" type="button" onclick="toggleSection('modelAreaBody','btnToggleModels','An khu vuc Mo hinh','Hien khu vuc Mo hinh')">Hien khu vuc Mo hinh</button>
+      <label class="ios-wrap"><span>Khu vuc Mo hinh</span><span class="ios-sw"><input id="btnToggleModels" type="checkbox" onchange="toggleSectionIos('modelAreaBody',this,'lblToggleModels')"><span class="ios-slider"></span></span><span id="lblToggleModels" class="ios-st">AN</span></label>
     </div>
     <div id="modelAreaBody" style="display:none;">
     <div style="font-size:13px;margin-bottom:10px;line-height:1.7;background:#0b1220;padding:10px;border-radius:8px;border:1px solid var(--bd);">
@@ -171,7 +203,7 @@
     <div class="gpu" style="margin-bottom:12px;">
       <div class="row" style="justify-content:space-between;">
         <span style="font-size:13px;font-weight:700;color:#7dd3fc;">Thu muc quet file .gguf (An de tranh an nham xoa):</span>
-        <button id="btnToggleDirs" class="bs" type="button" style="padding:4px 10px;font-size:12px;" onclick="toggleSection('dirAreaBody','btnToggleDirs','An Thu muc','Hien Thu muc')">Hien Thu muc</button>
+        <label class="ios-wrap"><span>Thu muc</span><span class="ios-sw"><input id="btnToggleDirs" type="checkbox" onchange="toggleSectionIos('dirAreaBody',this,'lblToggleDirs')"><span class="ios-slider"></span></span><span id="lblToggleDirs" class="ios-st">AN</span></label>
       </div>
       <div id="dirAreaBody" style="display:none;margin-top:8px;">
         <div id="dirChips" class="row" style="margin-bottom:8px;"></div>
@@ -216,10 +248,28 @@
             <option value="256">Cache Reuse: 256</option>
             <option value="0">Cache Reuse: Tat</option>
           </select>
-          <select id="faSel" style="width:145px;">
-            <option value="1" selected>FlashAttn: Bat (-fa)</option>
-            <option value="0">FlashAttn: Tat (f16)</option>
-          </select>
+          <label class="ios-wrap" style="padding:4px 8px;border:1px solid var(--bd);border-radius:8px;background:#0b1220;">
+            <span>FlashAttn (-fa)</span>
+            <span class="ios-sw"><input id="faSel" type="checkbox" checked onchange="document.getElementById('lblFa').innerText=this.checked?'BAT':'TAT';document.getElementById('lblFa').className='ios-st'+(this.checked?' on':'');"><span class="ios-slider"></span></span>
+            <span id="lblFa" class="ios-st on">BAT</span>
+          </label>
+        </div>
+        <div style="margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--bd);background:#0b1220;">
+          <div style="font-size:12px;font-weight:700;color:#7dd3fc;">Huong hoat dong tang toc MI50 (Chon 1 trong 3 - Gat sang phai de BAT):</div>
+          <div class="mode-grid">
+            <div id="mc_rocm_gfx906" class="mode-card active">
+              <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">1. ROCm gfx906 Toi uu</div><div style="font-size:11px;color:#94a3b8;">Fork llama.cpp + --no-mmap (&lt;=190W)</div></div>
+              <label class="ios-sw"><input id="engMode_rocm_gfx906" type="checkbox" checked onchange="selectEngineMode('rocm_gfx906',this)"><span class="ios-slider"></span></label>
+            </div>
+            <div id="mc_vllm_tp" class="mode-card">
+              <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">2. vLLM Tensor Parallel</div><div style="font-size:11px;color:#94a3b8;">Docker vLLM gfx906 chay song song TP</div></div>
+              <label class="ios-sw"><input id="engMode_vllm_tp" type="checkbox" onchange="selectEngineMode('vllm_tp',this)"><span class="ios-slider"></span></label>
+            </div>
+            <div id="mc_vulkan" class="mode-card">
+              <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">3. Vulkan RADV Du phong</div><div style="font-size:11px;color:#94a3b8;">Mesa RADV chong crash KFD/PageFault</div></div>
+              <label class="ios-sw"><input id="engMode_vulkan" type="checkbox" onchange="selectEngineMode('vulkan',this)"><span class="ios-slider"></span></label>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -239,9 +289,19 @@
           <button class="bo" onclick="startSelectedModel()">Chay Model nay</button>
           <button class="bd" onclick="stopServer()">Dung Server (Xa VRAM)</button>
         </div>
-        <div class="row" style="margin-top:8px;">
-          <button class="bp" onclick="setDefaultModel()">Luu Mac Dinh khi mo may</button>
-          <button class="bs" onclick="clearDefaultModel()">Tat Mac Dinh</button>
+        <div style="margin-top:10px;padding:9px 10px;border-radius:8px;border:1px dashed #38bdf8;background:#0b1220;">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+            <span style="font-size:12px;font-weight:700;color:#fde68a;">Tu dong chay Mo hinh Mac dinh khi mo may:</span>
+            <label class="ios-wrap">
+              <span class="ios-sw"><input id="defAutoSw" type="checkbox" onchange="onDefAutoToggle(this)"><span class="ios-slider"></span></span>
+              <span id="lblDefAuto" class="ios-st">TAT</span>
+            </label>
+          </div>
+          <div class="row">
+            <label for="defDelayInp" style="font-size:12px;color:var(--mu);">Cho sau khi nhan card (giay):</label>
+            <input id="defDelayInp" type="number" min="0" max="600" value="30" style="width:90px;">
+            <button class="bp" onclick="setDefaultModel(true)">Luu Mac Dinh</button>
+          </div>
         </div>
       </div>
     </div>
@@ -314,7 +374,7 @@
       <div class="row">
         <span id="cfBadge" class="badge off">CHUA KET NOI / BO QUA</span>
         <button class="bs" type="button" style="padding:4px 10px;font-size:12px;" onclick="applyCloudflare('skip')">Bo qua (Khong co TK Cloudflare)</button>
-        <button id="btnToggleCf" class="bp" type="button" style="padding:4px 10px;font-size:12px;" onclick="toggleSection('cfSecBody','btnToggleCf','An Cloudflare Tunnel','Hien Cloudflare Tunnel')">Hien Cloudflare Tunnel</button>
+        <label class="ios-wrap"><span>Cloudflare</span><span class="ios-sw"><input id="btnToggleCf" type="checkbox" onchange="toggleSectionIos('cfSecBody',this,'lblToggleCf')"><span class="ios-slider"></span></span><span id="lblToggleCf" class="ios-st">AN</span></label>
       </div>
     </div>
     <div style="font-size:12px;color:var(--mu);">Public Link hien tai: <code id="cfPubLink">Chua cai (chi dung IP LAN)</code></div>
@@ -418,13 +478,71 @@ sudo apt-get update &amp;&amp; sudo apt-get install cloudflared</pre>
 let STATE = {gpus: [], models: [], model_dirs: [], active_info: {}, fan: {}};
 let CH = {hist: [], busy: false, ctrl: null};
 let DEL_CLICKS = 0;
+let ACTIVE_ENGINE_MODE = 'rocm_gfx906';
+let PENDING_LOAD_MODEL = '';
+function showLoadModal(title, bodyText, isErr) {
+  const ov = document.getElementById('mi50Modal'), bx = document.getElementById('mi50ModalBox');
+  const tt = document.getElementById('mi50ModalTitle'), bd = document.getElementById('mi50ModalBody');
+  if (!ov || !bx || !tt || !bd) return;
+  bx.classList.toggle('err', !!isErr);
+  tt.innerText = title || (isErr ? 'LOI NAP MO HINH' : 'DA LOAD XONG MO HINH!');
+  bd.innerText = bodyText || '';
+  ov.style.display = 'flex';
+}
+function closeLoadModal() {
+  const ov = document.getElementById('mi50Modal');
+  if (ov) ov.style.display = 'none';
+}
 
+function updateFocusSpotlight(activeBodyId) {
+  const wrap = document.querySelector('.wrap');
+  if (!wrap) return;
+  document.querySelectorAll('.card.focus-lit').forEach(c => c.classList.remove('focus-lit'));
+  document.querySelectorAll('.focus-sub-lit').forEach(c => c.classList.remove('focus-sub-lit'));
+  const openBodies = ['modelAreaBody', 'dirAreaBody', 'cfSecBody']
+    .map(id => document.getElementById(id))
+    .filter(el => el && el.style.display !== 'none' && el.style.display !== '');
+  if (!openBodies.length) {
+    wrap.classList.remove('focus-active');
+    return;
+  }
+  const target = (activeBodyId && openBodies.find(el => el.id === activeBodyId)) || openBodies[openBodies.length - 1];
+  const card = target.closest('.card');
+  if (card) {
+    wrap.classList.add('focus-active');
+    card.classList.add('focus-lit');
+    if (target.id === 'dirAreaBody' && target.parentElement) {
+      target.parentElement.classList.add('focus-sub-lit');
+    }
+  } else {
+    wrap.classList.remove('focus-active');
+  }
+}
+function toggleSectionIos(bodyId, chkEl, lblId) {
+  const b = document.getElementById(bodyId), lbl = document.getElementById(lblId);
+  if (!b) return;
+  const vis = !!(chkEl && chkEl.checked);
+  b.style.display = vis ? 'block' : 'none';
+  if (lbl) { lbl.innerText = vis ? 'HIEN' : 'AN'; lbl.className = 'ios-st' + (vis ? ' on' : ''); }
+  updateFocusSpotlight(vis ? bodyId : '');
+}
+function selectEngineMode(mode, el) {
+  const modes = ['rocm_gfx906', 'vllm_tp', 'vulkan'];
+  if (el && !el.checked) { el.checked = true; return; }
+  ACTIVE_ENGINE_MODE = modes.includes(mode) ? mode : 'rocm_gfx906';
+  modes.forEach(m => {
+    const inp = document.getElementById('engMode_' + m);
+    const card = document.getElementById('mc_' + m);
+    if (inp) inp.checked = (m === ACTIVE_ENGINE_MODE);
+    if (card) card.classList.toggle('active', m === ACTIVE_ENGINE_MODE);
+  });
+}
 function toggleSection(bodyId, btnId, hideTxt, showTxt) {
   const b = document.getElementById(bodyId), btn = document.getElementById(btnId);
   if (!b) return;
   const vis = b.style.display === 'none' || !b.style.display;
   b.style.display = vis ? 'block' : 'none';
-  if (btn) btn.innerText = vis ? hideTxt : showTxt;
+  if (btn && btn.type !== 'checkbox') btn.innerText = vis ? hideTxt : showTxt;
 }
 function resetDeleteCount() {
   DEL_CLICKS = 0;
@@ -544,6 +662,10 @@ async function refresh() {
 
     const ai = st.active_info || {};
     document.getElementById('activeModel').innerText = st.active_model ? `${st.active_model} | Ctx: ${ai.ctx_size} | KV: ${ai.kv_type} | GPU: ${ai.hip_gpus || 'all'} | Split: ${ai.tensor_split || 'auto'}` : 'Chua chay model nao';
+    if (PENDING_LOAD_MODEL && st.llama_status === 'running' && st.active_model && st.active_model.toLowerCase().includes(PENDING_LOAD_MODEL.toLowerCase())) {
+      PENDING_LOAD_MODEL = '';
+      showLoadModal('DA LOAD XONG MO HINH!', `Model: ${st.active_model} | Ctx: ${ai.ctx_size} | KV: ${ai.kv_type} | GPU: ${ai.hip_gpus || 'all'}\nTrang thai: SAN SANG!`, false);
+    }
     const uG = (st.gpus || []).reduce((s, g) => s + (g.vram_used_mib || 0), 0) / 1024;
     const tG = (st.gpus || []).reduce((s, g) => s + (g.vram_total_mib || 0), 0) / 1024;
     document.getElementById('vramActiveInfo').innerText = tG ? `${uG.toFixed(2)} / ${tG.toFixed(2)} GB (${Math.round(uG/tG*100)}%)` : '--';
@@ -627,7 +749,8 @@ function collectModelPayload(type) {
     kv_type: document.getElementById('kvSel').value,
     split_mode: document.getElementById('splitModeSel').value,
     cache_reuse: parseInt(document.getElementById('cacheReuseSel').value, 10),
-    flash_attn: (document.getElementById('faSel') ? document.getElementById('faSel').value !== '0' : true),
+    flash_attn: (function(){ const el = document.getElementById('faSel'); return el ? (el.type === 'checkbox' ? el.checked : el.value !== '0') : true; })(),
+    engine_mode: ACTIVE_ENGINE_MODE,
     gpu_mode: document.getElementById('gpuModeSel').value,
     manual_gpus: document.getElementById('manualGpusInp').value.trim(),
     tensor_split: document.getElementById('manualSplitInp').value.trim(),
@@ -636,9 +759,18 @@ function collectModelPayload(type) {
 }
 
 async function startSelectedModel() {
+  const pl = collectModelPayload('start_model');
+  PENDING_LOAD_MODEL = (pl.model_path || '').split('/').pop();
   document.getElementById('cmdStatus').innerText = 'Dang nap model len MI50...';
-  const r = await apiPost('/api/command', collectModelPayload('start_model'));
+  const r = await apiPost('/api/command', pl);
   document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || JSON.stringify(r));
+  if (!r.ok) {
+    PENDING_LOAD_MODEL = '';
+    showLoadModal('KHONG NAP DUOC MO HINH', r.message || JSON.stringify(r), true);
+  } else if (r.message && !/dang nap/i.test(r.message)) {
+    PENDING_LOAD_MODEL = '';
+    showLoadModal('DA LOAD XONG MO HINH!', r.message, false);
+  }
   refresh();
 }
 async function stopServer() {
@@ -646,8 +778,19 @@ async function stopServer() {
   document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
   refresh();
 }
-async function setDefaultModel() {
-  const r = await apiPost('/api/command', collectModelPayload('set_default_model'));
+async function onDefAutoToggle(el) {
+  const on = !!(el && el.checked);
+  const lbl = document.getElementById('lblDefAuto');
+  if (lbl) { lbl.innerText = on ? 'BAT' : 'TAT'; lbl.className = 'ios-st' + (on ? ' on' : ''); }
+  await setDefaultModel(on);
+}
+async function setDefaultModel(forceEnabled) {
+  const pl = collectModelPayload('set_default_model');
+  const sw = document.getElementById('defAutoSw');
+  const dRaw = parseInt(((document.getElementById('defDelayInp') || {}).value ?? '30'), 10);
+  pl.enabled = (typeof forceEnabled === 'boolean') ? forceEnabled : (sw ? sw.checked : true);
+  pl.boot_delay_sec = isNaN(dRaw) ? 30 : Math.max(0, Math.min(600, dRaw));
+  const r = await apiPost('/api/command', pl);
   document.getElementById('cmdStatus').innerText = (r.ok ? '[OK] ' : '[LOI] ') + (r.message || '');
   refresh();
 }

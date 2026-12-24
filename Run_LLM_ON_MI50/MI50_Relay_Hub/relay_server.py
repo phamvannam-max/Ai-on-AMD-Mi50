@@ -103,6 +103,7 @@ UBUNTU_STATE = {       # Trang thai moi nhat tu may Ubuntu gui len
     "hf_sources": [],
     "rules_skills": None,
     "system_compute": {},
+    "p2p_topo": {},
     "gpu_mode": "smart",
     "inferring": False,
 }
@@ -137,6 +138,7 @@ def _apply_telemetry(data: dict):
         "hf_sources": data.get("hf_sources", UBUNTU_STATE.get("hf_sources", [])),
         "rules_skills": data.get("rules_skills", UBUNTU_STATE.get("rules_skills", None)),
         "system_compute": data.get("system_compute", UBUNTU_STATE.get("system_compute", {})),
+        "p2p_topo": data.get("p2p_topo", UBUNTU_STATE.get("p2p_topo", {})),
         "gpu_mode": data.get("gpu_mode", UBUNTU_STATE.get("gpu_mode", "smart")),
     })
 
@@ -622,7 +624,7 @@ DASH_HTML = r"""<!DOCTYPE html>
           <div style="font-size:12px;font-weight:700;color:#7dd3fc;">Huong hoat dong tang toc (Chon 1 trong 4 - Ho tro ca GPU &amp; CPU+RAM Mac/Windows/Ubuntu):</div>
           <div class="mode-grid">
             <div id="mc_rocm_gfx906" class="mode-card active">
-              <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">1. ROCm gfx906 Toi uu</div><div style="font-size:11px;color:#94a3b8;">GPU AMD MI50 (&lt;=190W)</div></div>
+              <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">1. ROCm gfx906 (mode-mi50)</div><div style="font-size:11px;color:#94a3b8;">Pipeline Layer + P2P (&lt;=190W)</div></div>
               <label class="ios-sw"><input id="engMode_rocm_gfx906" type="checkbox" checked onchange="selectEngineMode('rocm_gfx906',this)"><span class="ios-slider"></span></label>
             </div>
             <div id="mc_vllm_tp" class="mode-card">
@@ -762,7 +764,7 @@ DASH_HTML = r"""<!DOCTYPE html>
             <div style="font-size:12px;font-weight:700;color:#7dd3fc;">Huong hoat dong mac dinh (Chon 1 trong 4):</div>
             <div class="mode-grid">
               <div id="dmc_rocm_gfx906" class="mode-card active">
-                <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">1. ROCm gfx906 Toi uu</div><div style="font-size:11px;color:#94a3b8;">GPU AMD MI50</div></div>
+                <div><div style="font-size:12px;font-weight:700;color:#f8fafc;">1. ROCm gfx906 (mode-mi50)</div><div style="font-size:11px;color:#94a3b8;">Pipeline Layer + P2P</div></div>
                 <label class="ios-sw"><input id="defEngMode_rocm_gfx906" type="checkbox" checked onchange="selectDefEngineMode('rocm_gfx906',this)"><span class="ios-slider"></span></label>
               </div>
               <div id="dmc_vllm_tp" class="mode-card">
@@ -1944,7 +1946,24 @@ function updatePcieBwNotice(selId, boxId) {
     why = `<span style="color:#4ade80;"><b>Vi sao dung PCIe ${effBw}:</b> ${gpus.length >= 2 ? `Ca ${gpus.length} card MI50 deu dat bang thong dong deu <b>PCIe x${minW}</b>` : `Card MI50 dang chay <b>PCIe x${minW}</b>`}, khong bi lech khe -> he thong khai thac toi da bang thong <b>PCIe ${effBw}</b> (${effBw === 'x4' ? 'batch 1024/256' : 'batch 2048/512'}).</span>`;
   }
   box.style.borderColor = borderCol;
-  box.innerHTML = `<div><b>Bang thong hien tai:</b> ${perCard} &nbsp;|&nbsp; <b>Ap dung chung:</b> <code style="color:#fde68a;">PCIe ${effBw}${mode === 'auto' ? ' (Tu dong theo khe thap nhat)' : ' (Thu cong)'}</code></div><div style="margin-top:3px;">${why}</div>`;
+  const p2p = (LAST_UBUNTU_STATE && LAST_UBUNTU_STATE.p2p_topo) || {};
+  const p2pCol = p2p.p2p_ready ? '#4ade80' : '#fde68a';
+  const p2pTxt = p2p.summary || 'Dang cho du lieu P2P / Topology tu Ubuntu...';
+  const p2pBar = `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed #334155;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span><b>mode-mi50 P2P / Topo:</b> <span style="color:${p2pCol};font-weight:700;">${escHtml(p2pTxt)}</span></span><button type="button" class="bs" style="padding:2px 8px;font-size:11px;border:1px solid #38bdf8;color:#7dd3fc;" onclick="checkP2pRemote()">Kiem tra P2P / Topo</button></div>`;
+  box.innerHTML = `<div><b>Bang thong hien tai:</b> ${perCard} &nbsp;|&nbsp; <b>Ap dung chung:</b> <code style="color:#fde68a;">PCIe ${effBw}${mode === 'auto' ? ' (Tu dong theo khe thap nhat)' : ' (Thu cong)'}</code></div><div style="margin-top:3px;">${why}</div>${p2pBar}`;
+}
+async function checkP2pRemote() {
+  const st = document.getElementById('cmdStatus');
+  if (st) st.innerText = 'Dang chay check_mi50_p2p.sh tren Ubuntu...';
+  try {
+    const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'check_p2p'})});
+    const d = await r.json();
+    if (st) st.innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || '');
+    showLoadModal('BAO CAO P2P & TOPOLOGY (mode-mi50)', d.report || d.message || 'Khong co du lieu', !d.ok);
+    refresh();
+  } catch (e) {
+    if (st) st.innerText = '[LOI] ' + e.message;
+  }
 }
 let ISO_GPU_MAIN = 'gpu1';
 let ISO_GPU_DEF = 'gpu1';

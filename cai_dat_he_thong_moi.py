@@ -455,20 +455,34 @@ if [ "$INSTALL_MODE" = "full" ]; then
     NEED_BUILD=1
   fi
   if [ "$NEED_BUILD" -eq 1 ]; then
-    echo "@@MI50_STAGE:3:35:Cau hinh GRUB PCIe/AER, Boot Guardian & ROCm 6.3@@"
-    # Nap truoc credential sudo (neu khong phai root) de script con khong hoi mat khau giua chung
-    if [ "$(id -u)" -ne 0 ]; then
-      ASKF=$(mktemp /tmp/.mi50_ask_XXXXXX.sh)
-      cat <<ASK > "$ASKF"
+    if [ "{os.environ.get('MI50_INSTALL_COMPUTE', 'gpu')}" = "cpu" ]; then
+      echo "@@MI50_STAGE:3:38:Che do CPU + RAM (Khong VGA roi) — bo qua ROCm/GRUB, cai goi build C++@@"
+      run_root apt-get update -y && run_root apt-get install -y build-essential cmake git libcurl4-openssl-dev
+      echo "@@MI50_STAGE:4:52:Bien dich llama.cpp ban CPU thuan (AVX2/OpenMP - khong can VGA)@@"
+      mkdir -p "$REMOTE_HOME/mi50_rocm_engine"
+      if [ ! -d "$REMOTE_HOME/mi50_rocm_engine/llama.cpp" ]; then
+        git clone --depth 1 https://github.com/ggml-org/llama.cpp.git "$REMOTE_HOME/mi50_rocm_engine/llama.cpp"
+      fi
+      cd "$REMOTE_HOME/mi50_rocm_engine/llama.cpp"
+      cmake -B build -DGGML_HIP=OFF -DGGML_NATIVE=ON -DLLAMA_CURL=ON
+      cmake --build build --config Release --target llama-server -j"$(nproc)"
+      printf '{{"enabled":false,"engine_mode":"cpu_only","temperature":1.0,"top_p":0.95,"top_k":64,"reasoning_effort":"xhigh"}}\\n' > "$REMOTE_HOME/.mi50_default_model.json"
+    else
+      echo "@@MI50_STAGE:3:35:Cau hinh GRUB PCIe/AER, Boot Guardian & ROCm 6.3@@"
+      # Nap truoc credential sudo (neu khong phai root) de script con khong hoi mat khau giua chung
+      if [ "$(id -u)" -ne 0 ]; then
+        ASKF=$(mktemp /tmp/.mi50_ask_XXXXXX.sh)
+        cat <<ASK > "$ASKF"
 #!/bin/sh
 printf '%s\\n' "$SUDO_PW"
 ASK
-      chmod 700 "$ASKF"
-      export SUDO_ASKPASS="$ASKF"
-      sudo() {{ command sudo -A "$@"; }}
-      export -f sudo
+        chmod 700 "$ASKF"
+        export SUDO_ASKPASS="$ASKF"
+        sudo() {{ command sudo -A "$@"; }}
+        export -f sudo
+      fi
+      bash "$REMOTE_ROOT/01_setup_driver_rocm_mi50.sh"
     fi
-    bash "$REMOTE_ROOT/01_setup_driver_rocm_mi50.sh"
   else
     echo "@@MI50_STAGE:4:74:Da co san ROCm & llama-server HIP gfx906 (bo qua buoc build)@@"
   fi
@@ -1108,6 +1122,84 @@ class InstallerGUI:
             self.root.after(0, lambda: (self.btn_start.config(state="normal"), self.btn_test.config(state="normal")))
 
 
+def generate_macos_installer(out_dir: Path) -> Path:
+    """Tao script cai dat 1 lenh cho macOS (Apple Silicon M1-M4 Unified RAM hoac Intel Mac CPU+RAM)."""
+    sh_path = out_dir / "CAI_DAT_MACOS.sh"
+    sh_body = """#!/bin/bash
+set -e
+echo "=================================================================="
+echo "  CAI DAT HE THONG AI LOCAL TREN macOS (Apple Silicon / Intel CPU)"
+echo "=================================================================="
+if ! command -v brew >/dev/null 2>&1; then
+  echo "[!] Chua co Homebrew. Hay cai Homebrew truoc:"
+  echo '    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+  exit 1
+fi
+echo "[1/3] Cai dat llama.cpp & Python 3 qua Homebrew..."
+brew install llama.cpp python3 || true
+mkdir -p "$HOME/models"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+echo "[2/3] Cau hinh che do mac dinh CPU/Unified RAM..."
+cat <<'EOF' > "$HOME/.mi50_default_model.json"
+{
+  "enabled": false,
+  "engine_mode": "cpu_only",
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 64,
+  "reasoning_effort": "xhigh"
+}
+EOF
+echo "[3/3] Khoi chay Web Hub (:8001) & Agent cuc bo..."
+pkill -f "relay_server.py" 2>/dev/null || true
+pkill -f "ubuntu_agent.py" 2>/dev/null || true
+nohup python3 -u "$SCRIPT_DIR/MI50_Relay_Hub/relay_server.py" > "$HOME/mi50_hub_mac.log" 2>&1 &
+sleep 2
+nohup python3 -u "$SCRIPT_DIR/MI50_Relay_Hub/ubuntu_agent.py" "http://127.0.0.1:8001" > "$HOME/mi50_agent_mac.log" 2>&1 &
+echo "=================================================================="
+echo "[OK] HOAN TAT! Mo trinh duyet truy cap: http://127.0.0.1:8001/setup"
+echo "     Thu muc chua model .gguf: $HOME/models"
+echo "=================================================================="
+"""
+    sh_path.write_text(sh_body, encoding="utf-8", newline="\n")
+    return sh_path
+
+
+def setup_windows_cpu_local(out_dir: Path):
+    """Cai dat nhanh & tao launcher chay truc tiep tren Windows bang CPU + RAM (khong can VGA roi)."""
+    models_dir = Path.home() / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    bat_path = out_dir / "CHAY_WEB_WINDOWS_CPU.bat"
+    bat_body = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        "echo ============================================================\r\n"
+        "echo   CHAY AI LOCAL TREN WINDOWS (CPU + RAM - KHONG CAN VGA ROI)\r\n"
+        "echo ============================================================\r\n"
+        "echo -> Khoi chay Web Hub (:8001) va Local Agent...\r\n"
+        "start \"MI50 Web Hub\" /min python -u \"%~dp0MI50_Relay_Hub\\relay_server.py\"\r\n"
+        "timeout /t 2 /nobreak >nul\r\n"
+        "start \"MI50 CPU Agent\" /min python -u \"%~dp0MI50_Relay_Hub\\ubuntu_agent.py\" http://127.0.0.1:8001\r\n"
+        "timeout /t 2 /nobreak >nul\r\n"
+        "start http://127.0.0.1:8001/setup\r\n"
+        "echo [OK] Da mo Web Quan Tri tai http://127.0.0.1:8001\r\n"
+        "echo      Bo file .gguf vao: %USERPROFILE%\\models\r\n"
+        "echo      Luu y: Dat llama-server.exe vao PATH hoac thu muc %USERPROFILE%\\llama.cpp\\\r\n"
+        "pause\r\n"
+    )
+    bat_path.write_text(bat_body, encoding="utf-8")
+    print("==================================================================")
+    print("[OK] DA TAO BO CHAY WINDOWS CPU + RAM (KHONG CAN VGA ROI)!")
+    print(f" - File khoi chay: {bat_path}")
+    print(f" - Thu muc chua model .gguf: {models_dir}")
+    print(" - Tai ban llama.cpp Windows CPU (bin-win-cpu-x64.zip) tai:")
+    print("   https://github.com/ggml-org/llama.cpp/releases")
+    print("   giai nen llama-server.exe vao %USERPROFILE%\\llama.cpp\\ (hoac PATH)")
+    print(" - Sau do mo CHAY_WEB_WINDOWS_CPU.bat va chon Che do 4 (Chay CPU + RAM)!")
+    print("==================================================================")
+
+
 def main():
     if "--smoke-test" in sys.argv:
         assert validate_inputs("mi50-node", "192.168.1.50", "ai", "pass123") == ""
@@ -1116,6 +1208,22 @@ def main():
         assert "@@MI50_STAGE:2:22:" in sc and "@@MI50_STAGE:6:100:" in sc
         print("SMOKE_TEST_OK")
         return
+    if "--mode" in sys.argv:
+        idx = sys.argv.index("--mode")
+        mode_arg = sys.argv[idx + 1].strip().lower() if idx + 1 < len(sys.argv) else "gpu"
+        if mode_arg == "windows_cpu":
+            setup_windows_cpu_local(SCRIPT_DIR)
+            return
+        if mode_arg == "macos":
+            p = generate_macos_installer(SCRIPT_DIR)
+            print("==================================================================")
+            print(f"[OK] Da tao script cai 1 lenh cho macOS: {p}")
+            print("Copy thu muc Run_LLM_ON_MI50 sang may Mac va chay dung 1 lenh:")
+            print("    bash ~/Run_LLM_ON_MI50/CAI_DAT_MACOS.sh")
+            print("==================================================================")
+            return
+        if mode_arg == "cpu":
+            os.environ["MI50_INSTALL_COMPUTE"] = "cpu"
     root = tk.Tk()
     InstallerGUI(root)
     root.mainloop()

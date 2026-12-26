@@ -32,12 +32,52 @@ DEFAULT_MODEL_FILE = os.path.join(HOME, ".mi50_default_model.json")
 GPU_POLICY_FILE = os.path.join(HOME, ".mi50_gpu_policy.json")
 VALID_GPU_MODES = ("smart", "all", "gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5", "gpu6", "gpu7")
 VALID_SPLIT_MODES = ("layer", "row")
-VALID_ENGINE_MODES = ("rocm_gfx906", "vllm_tp", "vulkan", "cpu_only")
+VALID_ENGINE_MODES = ("rocm_gfx906", "gfx906_iacop", "gfx906_furnace", "vllm_tp", "vulkan", "cpu_only", "hbm_v2")
 LLAMA_SERVER_GFX906 = os.path.join(HOME, "mi50_rocm_engine", "llama.cpp-gfx906", "build", "bin", "llama-server")
+LLAMA_SERVER_IACOP = os.path.join(HOME, "mi50_rocm_engine", "llama.cpp-iacop", "build", "bin", "llama-server")
+LLAMA_SERVER_FURNACE = os.path.join(HOME, "mi50_rocm_engine", "llamacpp-furnace", "build", "bin", "llama-server")
 LLAMA_SERVER_VULKAN = os.path.join(HOME, "mi50_rocm_engine", "llama.cpp-vulkan", "build", "bin", "llama-server")
+
+
+def _get_installed_engines() -> dict:
+    return {
+        "rocm_gfx906": os.path.isfile(LLAMA_SERVER) or os.path.isfile(LLAMA_SERVER_GFX906),
+        "gfx906_iacop": os.path.isfile(LLAMA_SERVER_IACOP),
+        "gfx906_furnace": os.path.isfile(LLAMA_SERVER_FURNACE),
+        "vulkan": os.path.isfile(LLAMA_SERVER_VULKAN),
+        "cpu_only": os.path.isfile(LLAMA_SERVER) or bool(shutil.which("llama-server") or shutil.which("llama-server.exe")),
+        "vllm_tp": bool(shutil.which("docker")),
+    }
+HBM_V2_BIN = os.path.join(HOME, "mi50_rocm_engine", "mi50-hbm-engine", "engine", "target", "release", "mi50-engine")
+HBM_V2_GW_BIN = os.path.join(HOME, "mi50_rocm_engine", "mi50-hbm-engine", "gateway", "mi50-gateway")
 VLLM_DOCKER_IMAGE = os.environ.get("MI50_VLLM_IMAGE", "nalanzeyu/vllm-gfx906:latest")
 VLLM_CONTAINER_NAME = "mi50-vllm-tp"
+
+
+def _find_hbm_v2_bins():
+    bin_cands = (
+        HBM_V2_BIN,
+        os.path.join(HOME, "Run_LLM_ON_MI50", "mi50_hbm_engine", "engine", "target", "release", "mi50-engine"),
+    )
+    gw_cands = (
+        HBM_V2_GW_BIN,
+        os.path.join(HOME, "Run_LLM_ON_MI50", "mi50_hbm_engine", "gateway", "mi50-gateway"),
+    )
+    eng = next((p for p in bin_cands if os.path.isfile(p)), "")
+    gw = next((p for p in gw_cands if os.path.isfile(p)), "")
+    return eng, gw
 DEFAULT_CACHE_REUSE = 512
+MIN_PARALLEL_SLOTS = 1
+MAX_PARALLEL_SLOTS = 3
+DEFAULT_PARALLEL_SLOTS = 1
+
+
+def _clamp_parallel_slots(val, default: int = DEFAULT_PARALLEL_SLOTS) -> int:
+    try:
+        n = int(val)
+    except Exception:
+        return default
+    return max(MIN_PARALLEL_SLOTS, min(MAX_PARALLEL_SLOTS, n))
 DOWNLOAD_STATE = {"running": False, "message": "", "pct": 0.0, "filename": "", "dest": ""}
 DOWNLOAD_LOCK = threading.Lock()
 MODEL_DIRS_FILE = os.path.join(HOME, ".mi50_model_dirs.json")
@@ -196,8 +236,10 @@ def load_default_model_cfg() -> dict:
                     "port": int(d.get("port", LOCAL_LLAMA_PORT) or LOCAL_LLAMA_PORT),
                     "gpu_mode": gm,
                     "split_mode": str(d.get("split_mode", "layer") or "layer").strip().lower(),
+                    "parallel_slots": _clamp_parallel_slots(d.get("parallel_slots", DEFAULT_PARALLEL_SLOTS)),
                     "cache_reuse": int(d["cache_reuse"]) if "cache_reuse" in d and d["cache_reuse"] is not None else DEFAULT_CACHE_REUSE,
                     "flash_attn": bool(d["flash_attn"]) if "flash_attn" in d and d["flash_attn"] is not None else True,
+                    "hbm_turbo_q2": bool(d["hbm_turbo_q2"]) if "hbm_turbo_q2" in d and d["hbm_turbo_q2"] is not None else True,
                     "engine_mode": em,
                     "boot_delay_sec": bd,
                     "pcie_bw_mode": str(d.get("pcie_bw_mode", "auto") or "auto").strip().lower() if str(d.get("pcie_bw_mode", "auto") or "auto").strip().lower() in VALID_PCIE_BW_MODES else "auto",
@@ -205,7 +247,7 @@ def load_default_model_cfg() -> dict:
                 }
     except Exception:
         pass
-    return {"enabled": False, "model_path": "", "model_name": "", "ctx_size": 0, "kv_type": "", "ngl": 0, "port": LOCAL_LLAMA_PORT, "gpu_mode": gm, "split_mode": "layer", "cache_reuse": DEFAULT_CACHE_REUSE, "flash_attn": True, "engine_mode": "rocm_gfx906", "boot_delay_sec": 30, "pcie_bw_mode": "auto", "temperature": DEFAULT_TEMP, "top_p": DEFAULT_TOP_P, "top_k": DEFAULT_TOP_K, "reasoning_effort": DEFAULT_REASONING_EFFORT}
+    return {"enabled": False, "model_path": "", "model_name": "", "ctx_size": 0, "kv_type": "", "ngl": 0, "port": LOCAL_LLAMA_PORT, "gpu_mode": gm, "split_mode": "layer", "parallel_slots": DEFAULT_PARALLEL_SLOTS, "cache_reuse": DEFAULT_CACHE_REUSE, "flash_attn": True, "hbm_turbo_q2": True, "engine_mode": "rocm_gfx906", "boot_delay_sec": 30, "pcie_bw_mode": "auto", "temperature": DEFAULT_TEMP, "top_p": DEFAULT_TOP_P, "top_k": DEFAULT_TOP_K, "reasoning_effort": DEFAULT_REASONING_EFFORT}
 
 
 def save_default_model_cfg(cfg: dict) -> dict:
@@ -243,8 +285,10 @@ def save_default_model_cfg(cfg: dict) -> dict:
         "port": int(cfg.get("port", LOCAL_LLAMA_PORT) or LOCAL_LLAMA_PORT),
         "gpu_mode": gm,
         "split_mode": sm,
+        "parallel_slots": _clamp_parallel_slots(cfg.get("parallel_slots", DEFAULT_PARALLEL_SLOTS)),
         "cache_reuse": cr,
         "flash_attn": bool(cfg["flash_attn"]) if cfg.get("flash_attn") is not None else True,
+        "hbm_turbo_q2": bool(cfg["hbm_turbo_q2"]) if cfg.get("hbm_turbo_q2") is not None else True,
         "engine_mode": em,
         "boot_delay_sec": bd,
         "pcie_bw_mode": pbw,
@@ -256,29 +300,43 @@ def save_default_model_cfg(cfg: dict) -> dict:
 AGENT_STATE_LOCK = threading.Lock()
 MODEL_LIFECYCLE_LOCK = threading.Lock()
 _USER_MANUAL_CONTROL = False
-INFER_SERIAL_LOCK = threading.Lock()
+_ACTIVE_PARALLEL_SLOTS = DEFAULT_PARALLEL_SLOTS
+_INFER_SEM = threading.Semaphore(DEFAULT_PARALLEL_SLOTS)
 _INFERRING_COUNT = 0
 _CACHED_MODELS = []
 CANCELLED_TASK_IDS = set()
-ACTIVE_CHAT_CONTROL = {"task_id": "", "conn": None, "cancel_event": None}
+ACTIVE_CHAT_CONTROLS = {}
+
+
+def _set_infer_concurrency(slots: int) -> int:
+    global _ACTIVE_PARALLEL_SLOTS, _INFER_SEM
+    n = _clamp_parallel_slots(slots)
+    with AGENT_STATE_LOCK:
+        if n != _ACTIVE_PARALLEL_SLOTS:
+            _ACTIVE_PARALLEL_SLOTS = n
+            _INFER_SEM = threading.Semaphore(n)
+    return n
 
 
 def _abort_active_chat(cancel_ids: list):
-    """Huy ngay tac vu sinh token dang xep hang hoac dang chay tren MI50 khi client ngat."""
+    """Huy ngay cac tac vu sinh token dang xep hang hoac dang chay song song (1-3 Agent) tren MI50."""
     if not cancel_ids:
         return
-    conn_to_close = None
+    conns_to_close = []
+    cancel_all = "__ALL__" in cancel_ids
     with AGENT_STATE_LOCK:
         for cid in cancel_ids:
             if cid and cid != "__ALL__":
                 CANCELLED_TASK_IDS.add(cid)
-        cur_tid = ACTIVE_CHAT_CONTROL.get("task_id", "")
-        if cur_tid and (cur_tid in cancel_ids or "__ALL__" in cancel_ids):
-            ev = ACTIVE_CHAT_CONTROL.get("cancel_event")
-            if ev is not None:
-                ev.set()
-            conn_to_close = ACTIVE_CHAT_CONTROL.get("conn")
-    if conn_to_close is not None:
+        for tid, ctrl in list(ACTIVE_CHAT_CONTROLS.items()):
+            if cancel_all or (tid in cancel_ids):
+                ev = ctrl.get("cancel_event")
+                if ev is not None:
+                    ev.set()
+                c = ctrl.get("conn")
+                if c is not None:
+                    conns_to_close.append(c)
+    for conn_to_close in conns_to_close:
         try:
             sock = getattr(conn_to_close, "sock", None)
             if sock is not None:
@@ -292,17 +350,19 @@ def _abort_active_chat(cancel_ids: list):
 
 
 def _run_buffered_chat_completion(task_id: str, payload: dict, stream_cb=None) -> dict:
-    """Goi llama-server voi stream=True: neu stream_cb co mat va client yeu cau stream=True thi day delta that moi ~0.25s; nguoc lai gom du 100% moi tra ve."""
+    """Goi llama-server voi stream=True (ho tro song song 1..3 Agent theo -np): neu stream_cb co mat va client yeu cau stream=True thi day delta that moi ~0.25s."""
     global _INFERRING_COUNT
     want_stream = bool(payload.get("stream", False)) and (stream_cb is not None)
-    with INFER_SERIAL_LOCK:
+    with AGENT_STATE_LOCK:
+        sem = _INFER_SEM
+    with sem:
         cancel_ev = threading.Event()
         with AGENT_STATE_LOCK:
             if task_id in CANCELLED_TASK_IDS:
                 CANCELLED_TASK_IDS.discard(task_id)
                 return {"error": {"message": "Tac vu da bi huy truoc khi bat dau.", "type": "client_cancelled"}}
             _INFERRING_COUNT += 1
-            ACTIVE_CHAT_CONTROL.update({"task_id": task_id, "conn": None, "cancel_event": cancel_ev})
+            ACTIVE_CHAT_CONTROLS[task_id] = {"conn": None, "cancel_event": cancel_ev}
 
         conn = None
         stream_buf = []
@@ -317,7 +377,8 @@ def _run_buffered_chat_completion(task_id: str, payload: dict, stream_cb=None) -
             conn = http.client.HTTPConnection("127.0.0.1", LOCAL_LLAMA_PORT, timeout=1750)
             conn.connect()
             with AGENT_STATE_LOCK:
-                ACTIVE_CHAT_CONTROL["conn"] = conn
+                if task_id in ACTIVE_CHAT_CONTROLS:
+                    ACTIVE_CHAT_CONTROLS[task_id]["conn"] = conn
             conn.request(
                 "POST",
                 "/v1/chat/completions",
@@ -477,7 +538,7 @@ def _run_buffered_chat_completion(task_id: str, payload: dict, stream_cb=None) -
                 except Exception:
                     pass
             with AGENT_STATE_LOCK:
-                ACTIVE_CHAT_CONTROL.update({"task_id": "", "conn": None, "cancel_event": None})
+                ACTIVE_CHAT_CONTROLS.pop(task_id, None)
                 CANCELLED_TASK_IDS.discard(task_id)
                 _INFERRING_COUNT = max(0, _INFERRING_COUNT - 1)
 
@@ -576,6 +637,107 @@ def get_p2p_topology_info(force: bool = False) -> dict:
     return res
 
 
+def get_collection_companions() -> dict:
+    """Quet toan bo file dinh kem cho mode [Collections]: bang n-gram va mmproj."""
+    ngrams, mmprojs = [], []
+    seen = set()
+    for base in load_model_dirs():
+        if not os.path.isdir(base):
+            continue
+        for r, _, fs in os.walk(base):
+            for fn in sorted(fs):
+                fl = fn.lower()
+                if not fl.endswith(".gguf"):
+                    continue
+                full = os.path.join(r, fn)
+                if full in seen or os.path.islink(full):
+                    continue
+                try:
+                    sz = round(os.path.getsize(full) / (1024 ** 3), 2)
+                except Exception:
+                    sz = 0.0
+                if "ngram" in fl and sz >= 1.0:
+                    seen.add(full)
+                    ngrams.append({"path": full, "name": fn, "size_gb": sz, "dir": r})
+                elif fl.startswith("mmproj") and sz >= 0.05:
+                    seen.add(full)
+                    mmprojs.append({"path": full, "name": fn, "size_gb": sz, "dir": r})
+    return {"ngrams": ngrams, "mmprojs": mmprojs}
+
+
+BENCHMARKS_JSON = os.path.join(HOME, ".mi50_model_benchmarks.json")
+BENCHMARKS_MD = os.path.join(HOME, ".mi50_model_benchmarks.md")
+
+
+def load_model_benchmarks() -> list:
+    try:
+        if os.path.isfile(BENCHMARKS_JSON):
+            data = json.load(open(BENCHMARKS_JSON, encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _write_benchmarks_md(items: list):
+    lines = [
+        "# Bao cao Toc do Sinh Token (tok/s) cac Mo hinh MI50",
+        "",
+        f"- Cap nhat lan cuoi: `{time.strftime('%Y-%m-%d %H:%M:%S')}`",
+        f"- Tong so luot test da luu: **{len(items)}**",
+        "",
+        "| Mo hinh | Gen (tok/s) | Prefill (tok/s) | Output (tok) | Context | KV | GPU | Split | Thoi gian |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+    ]
+    for it in items:
+        m = str(it.get("model_name", "?")).replace("|", "/")
+        gt = f"**{float(it.get('gen_tps', 0)):.1f}**"
+        pt = f"{float(it.get('prompt_tps', 0)):.0f}" if it.get("prompt_tps") else "-"
+        ot = str(int(it.get("output_tokens", 0) or 0))
+        cx = f"{int(it.get('ctx_size', 0))//1024}K" if int(it.get("ctx_size", 0) or 0) >= 1024 else str(it.get("ctx_size") or "-")
+        kv = str(it.get("kv_type") or "-")
+        gp = str(it.get("hip_gpus") or "all")
+        sm = str(it.get("split_mode") or "layer")
+        ts = str(it.get("tested_at") or "-")
+        lines.append(f"| `{m}` | {gt} | {pt} | {ot} | {cx} | `{kv}` | `{gp}` | `{sm}` | {ts} |")
+    lines.append("")
+    try:
+        with open(BENCHMARKS_MD, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    except Exception:
+        pass
+
+
+def record_model_benchmark(entry: dict) -> list:
+    """Luu ket qua test toc do sinh token/s cho moi mo hinh (JSON + bao cao .md)."""
+    items = load_model_benchmarks()
+    row = {
+        "model_name": str(entry.get("model_name") or "unknown").strip(),
+        "gen_tps": round(float(entry.get("gen_tps") or 0.0), 2),
+        "prompt_tps": round(float(entry.get("prompt_tps") or 0.0), 1),
+        "output_tokens": int(entry.get("output_tokens") or 0),
+        "prompt_tokens": int(entry.get("prompt_tokens") or 0),
+        "ctx_size": int(entry.get("ctx_size") or 0),
+        "kv_type": str(entry.get("kv_type") or "").strip(),
+        "hip_gpus": str(entry.get("hip_gpus") or "").strip(),
+        "split_mode": str(entry.get("split_mode") or "layer").strip(),
+        "engine_mode": str(entry.get("engine_mode") or "rocm_gfx906").strip(),
+        "source": str(entry.get("source") or "chat_test").strip(),
+        "tested_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    if row["gen_tps"] > 0:
+        items.insert(0, row)
+        items = items[:60]
+        try:
+            with open(BENCHMARKS_JSON, "w", encoding="utf-8") as f:
+                json.dump(items, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+        _write_benchmarks_md(items)
+    return items
+
+
 def collect_telemetry(include_models: bool = True) -> dict:
     """Thu thap thong so card MI50 + trang thai model/log (chi goi khi ranh hoac ngay sau khi sinh xong token)."""
     global _CACHED_MODELS
@@ -598,6 +760,7 @@ def collect_telemetry(include_models: bool = True) -> dict:
         "cloudflare": get_cloudflare_status(),
         "logs": get_logs(25),
         "has_engine": os.path.exists(LLAMA_SERVER),
+        "installed_engines": _get_installed_engines(),
         "download_msg": DOWNLOAD_STATE["message"],
         "download_pct": DOWNLOAD_STATE.get("pct", 0.0),
         "download_running": DOWNLOAD_STATE.get("running", False),
@@ -610,6 +773,8 @@ def collect_telemetry(include_models: bool = True) -> dict:
         "rules_skills": list_rules_and_skills(active_model=details["active_model"]),
         "system_compute": get_system_compute_info(),
         "p2p_topo": get_p2p_topology_info(),
+        "companions": get_collection_companions(),
+        "model_benchmarks": load_model_benchmarks(),
     }
 
 
@@ -920,24 +1085,41 @@ def calc_auto_vram_plan(mp: str, gpus: list, req_ctx=0, req_ngl=0, req_kv="", us
     auto_cap_ctx = 65536 if (is_loop and vram_gb < 40.0) else max_model_ctx
     explicit_ctx = int(req_ctx) if req_ctx and str(req_ctx) not in ("0", "auto", "auto_ram") else 0
 
+    def _step_tiers_24_32(cap_tok: int) -> list:
+        max_k = int(cap_tok) // 1024
+        if max_k >= 24:
+            top_k = 24 + ((max_k - 24) // 32) * 32
+            out = []
+            for i in range(5):
+                kv_k = top_k - (i * 32)
+                if kv_k < 24:
+                    break
+                out.append(kv_k * 1024)
+            return out
+        if cap_tok >= 4096:
+            return [(int(cap_tok) // 1024) * 1024]
+        return []
+
     def _max_ctx_for_gb(budget_gb: float, k_type: str, cap_ctx: int) -> int:
         if budget_gb <= 0:
             return 0
         bpt = kv_bytes_map.get(k_type, kv_bytes_map["q8_0"])
         raw_tok = int((budget_gb * (1024.0 ** 3)) // max(1.0, bpt))
-        safe_tok = (int(raw_tok * 0.95) // 1024) * 1024
-        return max(0, min(cap_ctx, safe_tok))
+        cap_tok = min(cap_ctx, raw_tok)
+        tiers = _step_tiers_24_32(cap_tok)
+        return tiers[0] if tiers else max(0, min(cap_ctx, (raw_tok // 1024) * 1024))
     explicit_ngl = int(req_ngl) if req_ngl and str(req_ngl) not in ("0", "auto") else 0
     explicit_kv = req_kv if req_kv in kv_rate else ""
 
     if vram_gb <= 0:
-        ctx_fb = explicit_ctx or 49152
+        ctx_fb = min(explicit_ctx, max_model_ctx) if (explicit_ctx and max_model_ctx >= 4096) else (explicit_ctx or 24576)
         kv_fb = explicit_kv or "q8_0"
         kv_gb_fb = (ctx_fb / 1024.0) * kv_rate[kv_fb]
         overhead_fb = 0.8 * num_gpus + 0.5
         return {
             "ngl": explicit_ngl or 999,
             "ctx": ctx_fb,
+            "vram_tiers": [ctx_fb],
             "kv": kv_fb,
             "vram_gb": 0.0,
             "model_gb": round(model_gb, 2),
@@ -951,8 +1133,17 @@ def calc_auto_vram_plan(mp: str, gpus: list, req_ctx=0, req_ngl=0, req_kv="", us
         }
 
     if explicit_ctx:
-        ctx = explicit_ctx
-        kv = explicit_kv or ("q8_0" if (avail_gb - model_gb) >= (ctx / 1024.0) * kv_rate["q8_0"] else "q4_0")
+        # Chot chan an toan: khong cho vuot n_ctx_train cua model (tranh -c 507904 gay crash)
+        ctx = min(explicit_ctx, max_model_ctx) if max_model_ctx >= 4096 else explicit_ctx
+        kv_free = avail_gb - model_gb
+        if explicit_kv:
+            kv = explicit_kv
+        elif kv_free >= (ctx / 1024.0) * kv_rate["f16"]:
+            kv = "f16"
+        elif kv_free >= (ctx / 1024.0) * kv_rate["q8_0"]:
+            kv = "q8_0"
+        else:
+            kv = "q4_0"
         kv_need = (ctx / 1024.0) * kv_rate[kv]
         if explicit_ngl:
             ngl = explicit_ngl
@@ -965,19 +1156,27 @@ def calc_auto_vram_plan(mp: str, gpus: list, req_ctx=0, req_ngl=0, req_kv="", us
     else:
         kv_budget = avail_gb - model_gb
         eff_cap = min(max_model_ctx, auto_cap_ctx)
+        f16_ctx = _max_ctx_for_gb(kv_budget, "f16", eff_cap)
+        q8_ctx = _max_ctx_for_gb(kv_budget, explicit_kv or "q8_0", eff_cap)
+        q4_ctx = _max_ctx_for_gb(kv_budget, explicit_kv or "q4_0", eff_cap)
         if explicit_ngl and explicit_ngl < layers:
             ngl = explicit_ngl
             kv = explicit_kv or "q4_0"
             rem = max(0.5, avail_gb - model_gb * (ngl / max(1, layers)))
             ctx = max(4096, _max_ctx_for_gb(rem, kv, eff_cap))
-        elif _max_ctx_for_gb(kv_budget, explicit_kv or "q8_0", eff_cap) >= 16384:
+        elif (not explicit_kv) and f16_ctx >= min(57344, eff_cap):
+            # Tren MI50 gfx906 uu tien KV f16 khi VRAM du >= 56K (tranh giai nen mem q8_0 cham)
+            ngl = explicit_ngl or 999
+            kv = "f16"
+            ctx = f16_ctx
+        elif q8_ctx >= 24576:
             ngl = explicit_ngl or 999
             kv = explicit_kv or "q8_0"
-            ctx = _max_ctx_for_gb(kv_budget, kv, eff_cap)
-        elif _max_ctx_for_gb(kv_budget, explicit_kv or "q4_0", eff_cap) >= 8192:
+            ctx = q8_ctx
+        elif q4_ctx >= 8192:
             ngl = explicit_ngl or 999
             kv = explicit_kv or "q4_0"
-            ctx = _max_ctx_for_gb(kv_budget, kv, eff_cap)
+            ctx = q4_ctx
         else:
             kv = explicit_kv or "q4_0"
             ctx = max(4096, _max_ctx_for_gb(avail_gb * 0.25, kv, 32768))
@@ -988,6 +1187,9 @@ def calc_auto_vram_plan(mp: str, gpus: list, req_ctx=0, req_ngl=0, req_kv="", us
     kv_gb = (ctx / 1024.0) * kv_rate[kv]
     overhead_gb = 1.0 * num_gpus + max(0.0, float(extra_vram_gb or 0.0))
     est_vram_gb = weights_gpu_gb + kv_gb + overhead_gb
+    kv_budget_final = max(0.0, avail_gb - weights_gpu_gb)
+    raw_vram_tok = int((kv_budget_final * (1024.0 ** 3)) // max(1.0, kv_bytes_map.get(kv, kv_bytes_map["q8_0"])))
+    vram_tiers = _step_tiers_24_32(min(max_model_ctx, raw_vram_tok))
 
     sys_c = get_system_compute_info()
     ram_free_gb = max(0.0, float(sys_c.get("ram_free_gb", 0.0) or 0.0) * 0.5)
@@ -998,6 +1200,7 @@ def calc_auto_vram_plan(mp: str, gpus: list, req_ctx=0, req_ngl=0, req_kv="", us
         "ngl": ngl,
         "cpu_offload_layers": max(0, layers - ngl) if ngl < layers else 0,
         "ctx": ctx,
+        "vram_tiers": vram_tiers,
         "auto_ctx_ram": auto_ctx_ram,
         "kv": kv,
         "vram_gb": round(vram_gb, 2),
@@ -1024,13 +1227,28 @@ def get_models(gpus=None, gpu_mode: str = ""):
             continue
         for r, _, fs in os.walk(base):
             for fn in sorted(fs):
-                if fn.lower().endswith(".gguf") and not fn.lower().startswith("mmproj"):
+                if fn.lower().endswith(".gguf") and not fn.lower().startswith("mmproj") and "ngram" not in fn.lower():
                     if re.search(r"-000(?:0[2-9]|[1-9]\d)-of-\d{5}\.gguf$", fn, re.IGNORECASE):
                         continue
                     full = os.path.join(r, fn)
                     if full not in seen:
                         seen.add(full)
-                        entry = {"path": full, "name": fn, "size_gb": round(get_model_size_gb(full), 2)}
+                        m_sp = re.search(r"-00001-of-(\d{5})\.gguf$", fn, re.IGNORECASE)
+                        is_col = bool(m_sp) or ("gsq-rco" in fn.lower()) or ("ista-daslab" in r.lower())
+                        part2_ok = True
+                        part2_target = ""
+                        if m_sp:
+                            p2 = re.sub(r"-00001-of-(\d{5})\.gguf$", r"-00002-of-\1.gguf", full, flags=re.IGNORECASE)
+                            part2_ok = os.path.isfile(p2) and (os.path.getsize(p2) > 500 * 1024 * 1024)
+                            if os.path.islink(p2):
+                                part2_target = os.readlink(p2)
+                            elif os.path.isfile(p2):
+                                part2_target = p2
+                        entry = {
+                            "path": full, "name": fn, "size_gb": round(get_model_size_gb(full), 2),
+                            "is_collection": is_col, "split_total": int(m_sp.group(1)) if m_sp else 1,
+                            "part2_ok": part2_ok, "part2_target": part2_target,
+                        }
                         if gpus is not None:
                             m_gpus, m_hip, m_eff = _resolve_gpu_selection(gpus, gm, model_path=full, use_total=True)
                             p = calc_auto_vram_plan(full, m_gpus or gpus, use_total=True, equal_split=(m_eff == "equal"))
@@ -1062,9 +1280,17 @@ def get_llama_details(gpus=None) -> dict:
     active_port = LOCAL_LLAMA_PORT
     active_hip_gpus = ""
     active_split_mode = "layer"
+    active_parallel_slots = DEFAULT_PARALLEL_SLOTS
     active_cache_reuse = 0
+    active_flash_attn = True
+    active_hbm_turbo_q2 = False
+    active_temp = None
+    active_top_p = None
+    active_top_k = None
+    active_reasoning = ""
+    active_engine_mode = "rocm_gfx906"
     try:
-        proc = subprocess.check_output(["bash", "-c", "ps -eo pid,stat,args | grep '[l]lama-server'"], text=True).strip()
+        proc = subprocess.check_output(["bash", "-c", "ps -eo pid,stat,args | grep -E '[l]lama-server|[m]i50-engine|[m]i50-gateway'"], text=True).strip()
         chosen_line = ""
         for ln in proc.splitlines():
             parts = ln.strip().split(None, 2)
@@ -1075,13 +1301,16 @@ def get_llama_details(gpus=None) -> dict:
         if proc:
             status = "loading"
             pid_s, _, proc_args = proc.partition(" ")
+            is_hbm_v2 = ("mi50-engine" in (proc_args or "")) or ("mi50-gateway" in (proc_args or ""))
             if pid_s.isdigit():
                 try:
                     raw_env = open(f"/proc/{pid_s}/environ", "rb").read().split(b"\x00")
                     for item in raw_env:
-                        if item.startswith((b"HIP_VISIBLE_DEVICES=", b"ROCR_VISIBLE_DEVICES=")):
+                        if item.startswith((b"HIP_VISIBLE_DEVICES=", b"ROCR_VISIBLE_DEVICES=")) and not active_hip_gpus:
                             active_hip_gpus = item.split(b"=", 1)[1].decode("utf-8", "replace").strip()
-                            break
+                        elif item.startswith(b"GPU_MAX_HW_QUEUES="):
+                            if item.split(b"=", 1)[1].decode("utf-8", "replace").strip() in ("1", "2"):
+                                active_hbm_turbo_q2 = True
                 except Exception:
                     pass
             toks = (proc_args or proc).split()
@@ -1091,19 +1320,73 @@ def get_llama_details(gpus=None) -> dict:
                     if i + 1 < len(toks):
                         return toks[i + 1]
                 return default
-            active_path = _arg("-m", "")
-            if active_path:
-                active_model = os.path.basename(active_path)
-            try: active_ctx = int(_arg("-c", "0") or 0)
-            except Exception: pass
-            try: active_ngl = int(_arg("-ngl", "0") or 0)
-            except Exception: pass
-            try: active_port = int(_arg("--port", str(LOCAL_LLAMA_PORT)) or LOCAL_LLAMA_PORT)
-            except Exception: pass
-            active_kv = _arg("-ctk", "") or _arg("-ctv", "")
-            active_split_mode = _arg("--split-mode", "") or _arg("-sm", "layer") or "layer"
-            try: active_cache_reuse = max(0, int(_arg("--cache-reuse", "0") or 0))
-            except Exception: pass
+            if is_hbm_v2:
+                active_engine_mode = "hbm_v2"
+                active_path = _arg("--model", "") or _arg("-model", "")
+                if active_path:
+                    active_model = os.path.basename(active_path)
+                try: active_ctx = int(_arg("--max-seq", "") or _arg("-max-seq", "0") or 0)
+                except Exception: pass
+                listen_v = _arg("--listen", "") or _arg("-listen", "")
+                if ":" in listen_v:
+                    try: active_port = int(listen_v.rsplit(":", 1)[1])
+                    except Exception: pass
+                gpu_flag = _arg("-gpus", "")
+                if gpu_flag and not active_hip_gpus:
+                    active_hip_gpus = gpu_flag
+                active_ngl = 999
+                active_kv = "f16"
+            else:
+                active_path = _arg("-m", "")
+                if active_path:
+                    active_model = os.path.basename(active_path)
+                try: active_ctx = int(_arg("-c", "0") or 0)
+                except Exception: pass
+                try: active_ngl = int(_arg("-ngl", "0") or 0)
+                except Exception: pass
+                try: active_port = int(_arg("--port", str(LOCAL_LLAMA_PORT)) or LOCAL_LLAMA_PORT)
+                except Exception: pass
+                active_kv = _arg("-ctk", "") or _arg("-ctv", "")
+                active_split_mode = _arg("--split-mode", "") or _arg("-sm", "layer") or "layer"
+                active_parallel_slots = _clamp_parallel_slots(_arg("-np", "") or _arg("--parallel", str(DEFAULT_PARALLEL_SLOTS)))
+                _set_infer_concurrency(active_parallel_slots)
+                try: active_cache_reuse = max(0, int(_arg("--cache-reuse", "0") or 0))
+                except Exception: pass
+                fa_v = (_arg("-fa", "") or "").lower()
+                if fa_v in ("off", "0", "false"):
+                    active_flash_attn = False
+                elif "-fa" in toks:
+                    active_flash_attn = True
+                try:
+                    tv = _arg("--temp", "")
+                    if tv: active_temp = float(tv)
+                except Exception: pass
+                try:
+                    pv = _arg("--top-p", "")
+                    if pv: active_top_p = float(pv)
+                except Exception: pass
+                try:
+                    kv_k = _arg("--top-k", "")
+                    if kv_k: active_top_k = int(kv_k)
+                except Exception: pass
+                active_reasoning = _arg("--reasoning-effort", "")
+                if not active_reasoning:
+                    ctk_j = _arg("--chat-template-kwargs", "")
+                    if ctk_j:
+                        try:
+                            active_reasoning = str(json.loads(ctk_j).get("reasoning_effort", "") or "")
+                        except Exception:
+                            pass
+                if active_ngl == 0 and "-ngl" in toks:
+                    active_engine_mode = "cpu_only"
+                elif "llama.cpp-iacop" in (proc_args or ""):
+                    active_engine_mode = "gfx906_iacop"
+                elif "llamacpp-furnace" in (proc_args or ""):
+                    active_engine_mode = "gfx906_furnace"
+                elif "llama.cpp-vulkan" in (proc_args or ""):
+                    active_engine_mode = "vulkan"
+                else:
+                    active_engine_mode = "rocm_gfx906"
     except Exception:
         pass
     try:
@@ -1164,7 +1447,16 @@ def get_llama_details(gpus=None) -> dict:
             "ngl": active_ngl,
             "hip_gpus": active_hip_gpus,
             "split_mode": active_split_mode,
+            "parallel_slots": active_parallel_slots,
+            "ctx_per_agent": (active_ctx // active_parallel_slots) if (active_ctx and active_parallel_slots) else active_ctx,
             "cache_reuse": active_cache_reuse,
+            "flash_attn": active_flash_attn,
+            "hbm_turbo_q2": active_hbm_turbo_q2,
+            "temperature": active_temp,
+            "top_p": active_top_p,
+            "top_k": active_top_k,
+            "reasoning_effort": active_reasoning,
+            "engine_mode": active_engine_mode,
             "model_gb": model_gb,
             "kv_gb": kv_gb,
             "est_vram_gb": est_vram_gb,
@@ -1189,6 +1481,41 @@ def get_logs(lines: int = 25) -> str:
         return subprocess.check_output(["tail", "-n", str(lines), LOG_FILE], text=True)
     except Exception:
         return ""
+
+
+def should_use_no_mmap(mp: str, is_cpu_only: bool, ngl: int, layers: int, est_vram_gb: float, free_vram_gb: float) -> bool:
+    """Chi bat --no-mmap khi model nam gon 100% trong VRAM GPU va KHONG phai model split/ngram (can mmap RAM)."""
+    if is_cpu_only or not mp:
+        return False
+    low = os.path.basename(mp).lower()
+    if "ngram" in low or re.search(r"-00001-of-\d{5}\.gguf$", low):
+        return False
+    if ngl < max(1, int(layers or 1)):
+        return False
+    return (free_vram_gb > 0) and (est_vram_gb <= free_vram_gb)
+
+
+def _set_hbm2_dpm_level(level: str = "high") -> bool:
+    """Dat muc xung HBM2 DPM ('high' luc chay model, 'auto' luc nghi) qua guardian/sysfs, giu tran <=190W."""
+    target = "high" if str(level or "").strip().lower() == "high" else "auto"
+    gmod = _load_guardian_mod()
+    if gmod and hasattr(gmod, "set_mi50_dpm_profile"):
+        try:
+            res = gmod.set_mi50_dpm_profile(target)
+            if res.get("cards") and all(c.get("ok") for c in res["cards"]):
+                return True
+        except Exception:
+            pass
+    if os.path.isfile(GUARDIAN_SCRIPT):
+        try:
+            r = subprocess.run(
+                ["sudo", "-n", "/usr/bin/python3", GUARDIAN_SCRIPT, "--dpm", target],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            return r.returncode == 0
+        except Exception:
+            pass
+    return False
 
 
 def get_split_args(gpus=None, split_str: str = "", split_mode: str = "layer"):
@@ -1271,23 +1598,33 @@ def _wait_port_free(port: int, timeout_s: float = 15.0) -> bool:
 
 
 def cleanup_conflicting_controllers(stop_llama: bool = False, port: int = 1234):
-    """Dam bao chi co duy nhat ubuntu_agent dieu khien MI50: tat mi50-ai/llm-model/mi50fan, lms va web dashboard cu."""
+    """Dam bao chi co duy nhat ubuntu_agent dieu khien MI50: chi goi sudo khi service xung dot dang bat (tranh spam journalctl moi 30s)."""
     cmd = (
-        "sudo -n systemctl disable --now mi50-ai.service llm-model.service mi50fan.service 2>/dev/null || true; "
-        "sudo -n systemctl mask mi50-ai.service llm-model.service mi50fan.service 2>/dev/null || true; "
-        "lms unload --all 2>/dev/null || true; "
-        "lms daemon down 2>/dev/null || true; "
-        "pkill -9 -x llmster 2>/dev/null || true; "
-        "pkill -9 -x lm-studio 2>/dev/null || true; "
-        "pkill -9 -f '/\\.lmstudio/bin/' 2>/dev/null || true"
+        "for s in mi50-ai.service llm-model.service mi50fan.service; do "
+        "  if systemctl is-active --quiet \"$s\" 2>/dev/null || [ \"$(systemctl is-enabled \"$s\" 2>/dev/null)\" = \"enabled\" ]; then "
+        "    sudo -n systemctl disable --now \"$s\" 2>/dev/null || true; "
+        "    sudo -n systemctl mask \"$s\" 2>/dev/null || true; "
+        "  fi; "
+        "done; "
+        "if pgrep -x llmster >/dev/null 2>&1 || pgrep -x lm-studio >/dev/null 2>&1; then "
+        "  lms unload --all 2>/dev/null || true; "
+        "  lms daemon down 2>/dev/null || true; "
+        "  pkill -9 -x llmster 2>/dev/null || true; "
+        "  pkill -9 -x lm-studio 2>/dev/null || true; "
+        "  pkill -9 -f '/\\.lmstudio/bin/' 2>/dev/null || true; "
+        "fi"
     )
     if stop_llama:
         cmd += (
             f"; pkill -9 -x llama-server 2>/dev/null || true; "
             f"sudo -n pkill -9 -x llama-server 2>/dev/null || true; "
+            f"pkill -9 -x mi50-gateway 2>/dev/null || true; "
+            f"sudo -n pkill -9 -x mi50-gateway 2>/dev/null || true; "
+            f"pkill -9 -x mi50-engine 2>/dev/null || true; "
+            f"sudo -n pkill -9 -x mi50-engine 2>/dev/null || true; "
             f"fuser -k -9 {int(port)}/tcp 2>/dev/null || true; "
             f"sudo -n fuser -k -9 {int(port)}/tcp 2>/dev/null || true; "
-            "for i in $(seq 1 16); do pgrep -x llama-server >/dev/null || break; sleep 0.4; done"
+            "for i in $(seq 1 16); do (pgrep -x llama-server >/dev/null || pgrep -x mi50-engine >/dev/null || pgrep -x mi50-gateway >/dev/null) || break; sleep 0.4; done"
         )
     subprocess.run(["bash", "-c", cmd], check=False)
     if stop_llama:
@@ -1342,7 +1679,8 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 return {"ok": False, "message": "mi50-ai.service van dang chay va tu bat lai model cu (thieu NOPASSWD sudo). Hay chay DEPLOY_TO_UBUNTU.bat -> [1] hoac 'sudo systemctl mask --now mi50-ai.service' tren Ubuntu."}
             if cur_m:
                 return {"ok": False, "message": f"Van con tiến trinh {cur_m} dang chay (khong tat duoc)."}
-            return {"ok": True, "message": "Da dung server va giai phong VRAM."}
+            _set_hbm2_dpm_level("auto")
+            return {"ok": True, "message": "Da dung server, giai phong VRAM & ha xung HBM2 ve auto tiet kiem dien."}
 
         if cmd == "start_model":
             mp = payload.get("model_path", "").strip()
@@ -1350,6 +1688,26 @@ def _handle_task_inner(task: dict, stream_cb=None):
             LOCAL_LLAMA_PORT = port
             if not os.path.isfile(mp):
                 return {"ok": False, "message": f"Khong thay file {mp}"}
+
+            # Tu dong gan symlink file 00002-of-00002 (bang n-gram) cho model [Collections] / Qwen4-GSQ-RCO
+            req_ngram = str(payload.get("ngram_path") or "").strip()
+            req_mmproj = str(payload.get("mmproj_path") or "").strip()
+            if re.search(r"-00001-of-00002\.gguf$", mp, re.IGNORECASE):
+                p2_path = re.sub(r"-00001-of-00002\.gguf$", "-00002-of-00002.gguf", mp, flags=re.IGNORECASE)
+                chosen_ngram = req_ngram if (req_ngram and os.path.isfile(req_ngram)) else ""
+                if not chosen_ngram and not (os.path.isfile(p2_path) and os.path.getsize(p2_path) > 500 * 1024 * 1024):
+                    comps = get_collection_companions().get("ngrams", [])
+                    if comps:
+                        chosen_ngram = comps[0]["path"]
+                if chosen_ngram:
+                    try:
+                        if os.path.islink(p2_path) or os.path.exists(p2_path):
+                            os.unlink(p2_path)
+                        os.symlink(chosen_ngram, p2_path)
+                    except Exception as e:
+                        return {"ok": False, "message": f"Khong the tao symlink 00002 -> {os.path.basename(chosen_ngram)}: {e}"}
+                if not (os.path.isfile(p2_path) and os.path.getsize(p2_path) > 500 * 1024 * 1024):
+                    return {"ok": False, "message": f"Thieu file dinh kem 00002 (bang n-gram Q8_0 hoac BF16) cho {os.path.basename(mp)}! Hay tai bang n-gram trong Kho Collection (ISTA-DASLab) truoc khi chay."}
 
             try:
                 compile_active_rules_for_model(os.path.basename(mp))
@@ -1370,10 +1728,13 @@ def _handle_task_inner(task: dict, stream_cb=None):
             split_mode = str(payload.get("split_mode") or "layer").strip().lower()
             if split_mode not in VALID_SPLIT_MODES:
                 split_mode = "layer"
+            parallel_slots = _clamp_parallel_slots(payload.get("parallel_slots", DEFAULT_PARALLEL_SLOTS))
             try:
                 cache_reuse = max(0, int(payload["cache_reuse"])) if payload.get("cache_reuse") is not None else DEFAULT_CACHE_REUSE
             except Exception:
                 cache_reuse = DEFAULT_CACHE_REUSE
+            if parallel_slots > 1 and payload.get("cache_reuse") is None:
+                cache_reuse = max(512, cache_reuse)
             req_mode = str(payload.get("gpu_mode") or "").strip().lower()
             if req_mode in VALID_GPU_MODES and payload.get("save_gpu_mode"):
                 save_gpu_policy(req_mode)
@@ -1405,6 +1766,50 @@ def _handle_task_inner(task: dict, stream_cb=None):
             if not want_fa:
                 kv = "f16"
             num_gpus, free_vram_gb = plan["num_gpus"], plan["vram_gb"]
+
+            if engine_mode == "hbm_v2":
+                if not mp.lower().endswith(".gguf"):
+                    return {"ok": False, "message": "Mode 5 (HBM2-First v2) chi ho tro file .gguf chuan Q4_0. Hay chon file Q4_0 hoac chuyen ve Mode 1 (ROCm gfx906 - Mode cu)."}
+                hbm_bin, hbm_gw = _find_hbm_v2_bins()
+                if not hbm_bin:
+                    return {"ok": False, "message": "Chua build Mode 5 (HBM2-First v2). Hay chay tren Ubuntu: bash ~/Run_LLM_ON_MI50/13_setup_hbm_v2_engine.sh"}
+                live_sel = usable_gpus(sel_gpus or gpus)
+                if not live_sel:
+                    return {"ok": False, "message": "Khong tim thay card MI50 khoe cho Mode 5 (HBM2-First v2). Hay chuyen sang Mode 4 (CPU + RAM)."}
+                max_seq_v2 = int(req_ctx_int) if req_ctx_int > 0 else min(max(int(ctx or 4096), 2048), 8192)
+                max_seq_v2 = max(512, min(max_seq_v2, 16384))
+                env_v2 = os.environ.copy()
+                env_v2["PATH"] = f"/opt/rocm/bin:{env_v2.get('PATH', '')}"
+                env_v2["LD_LIBRARY_PATH"] = f"/opt/rocm/lib:{os.path.dirname(hbm_bin)}:{env_v2.get('LD_LIBRARY_PATH', '')}"
+                env_v2["HSA_OVERRIDE_GFX_VERSION"] = "9.0.6"
+                env_v2["HSA_ENABLE_SDMA"] = "0"
+                sel_indices = [str(g.get("index", i)) for i, g in enumerate(live_sel[:3])]
+                if len(sel_indices) >= 2 and hbm_gw:
+                    gpu_list_str = ",".join(sel_indices)
+                    run_cmd_v2 = [
+                        hbm_gw, "-engine-bin", hbm_bin, "-model", mp,
+                        "-gpus", gpu_list_str, "-max-seq", str(max_seq_v2),
+                        "-listen", f"0.0.0.0:{port}",
+                    ]
+                    gpu_tag_v2 = f"{len(sel_indices)}x MI50 (Go Gateway GPU {gpu_list_str})"
+                else:
+                    one_gpu = sel_indices[0]
+                    env_v2["HIP_VISIBLE_DEVICES"] = one_gpu
+                    env_v2["ROCR_VISIBLE_DEVICES"] = one_gpu
+                    run_cmd_v2 = [
+                        hbm_bin, "serve", "--model", mp,
+                        "--listen", f"0.0.0.0:{port}", "--max-seq", str(max_seq_v2),
+                    ]
+                    gpu_tag_v2 = f"GPU {one_gpu} (Single-Card Worker)"
+                state_v2, rc_v2, crash_v2 = _probe_llama_start(run_cmd_v2, env_v2, port, wait_s=12.0)
+                if state_v2 == "crashed":
+                    hint = ""
+                    low_v2 = (crash_v2 or "").lower()
+                    if "expected q4_0" in low_v2:
+                        hint = "\n[Goi y] File model nay KHONG phai Q4_0! Hay chon model Q4_0 hoac chuyen ve Mode 1 (ROCm gfx906 - Mode cu)."
+                    return {"ok": False, "message": f"[Mode 5: HBM2-First v2] Crash (exit={rc_v2}, {gpu_tag_v2}, max_seq={max_seq_v2})!{hint}\n{get_logs(15)}"}
+                verb_v2 = "Da nap xong" if state_v2 == "ready" else "Dang nap"
+                return {"ok": True, "message": f"[Mode 5: HBM2-First v2] {verb_v2} {os.path.basename(mp)} len {gpu_tag_v2} | static KV f16 max_seq={max_seq_v2} | tai :{port} (Batch=1, <=190W)."}
 
             if engine_mode == "vllm_tp":
                 if mp.lower().endswith(".gguf"):
@@ -1468,11 +1873,21 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 cpu_threads = 0
                 engine_bin = LLAMA_SERVER if os.path.isfile(LLAMA_SERVER) else LLAMA_SERVER_GFX906
                 engine_label = "Mode 1: ROCm gfx906 (Upstream llama.cpp)"
-                if engine_mode == "vulkan":
+                if engine_mode == "gfx906_iacop":
+                    if not os.path.isfile(LLAMA_SERVER_IACOP):
+                        return {"ok": False, "message": f"Chua build Mode 2 (Fork iacopPBK gfx906) tai {LLAMA_SERVER_IACOP}. Hay mo SSH online.bat -> tich 'Build engine gfx906' (chon iacop) hoac chay: bash ~/Run_LLM_ON_MI50/scripts/upgrade_llama_cpp_gfx906.sh iacop"}
+                    engine_bin = LLAMA_SERVER_IACOP
+                    engine_label = "Mode 2: Fork iacopPBK gfx906 (DPP + Wave64 MMVQ)"
+                elif engine_mode == "gfx906_furnace":
+                    if not os.path.isfile(LLAMA_SERVER_FURNACE):
+                        return {"ok": False, "message": f"Chua build Mode 3 (Fork sixvolts Furnace) tai {LLAMA_SERVER_FURNACE}. Hay mo SSH online.bat -> tich 'Build engine gfx906' (chon furnace) hoac chay: bash ~/Run_LLM_ON_MI50/scripts/upgrade_llama_cpp_gfx906.sh furnace"}
+                    engine_bin = LLAMA_SERVER_FURNACE
+                    engine_label = "Mode 3: Fork sixvolts Furnace (rocBLAS-free Qwen)"
+                elif engine_mode == "vulkan":
                     if not os.path.isfile(LLAMA_SERVER_VULKAN):
-                        return {"ok": False, "message": f"Chua build Che do 3 (Vulkan RADV) tai {LLAMA_SERVER_VULKAN}. Hay chay: bash ~/Run_LLM_ON_MI50/12_setup_3_engine_modes.sh --vulkan"}
+                        return {"ok": False, "message": f"Chua build Che do Vulkan RADV tai {LLAMA_SERVER_VULKAN}. Hay chay: bash ~/Run_LLM_ON_MI50/12_setup_3_engine_modes.sh --vulkan"}
                     engine_bin = LLAMA_SERVER_VULKAN
-                    engine_label = "Mode 3: Vulkan RADV"
+                    engine_label = "Mode 4: Vulkan RADV"
                 elif not os.path.isfile(LLAMA_SERVER) and os.path.isfile(LLAMA_SERVER_GFX906):
                     engine_bin = LLAMA_SERVER_GFX906
                     engine_label = "Mode 1: ROCm gfx906 (Fork)"
@@ -1484,6 +1899,11 @@ def _handle_task_inner(task: dict, stream_cb=None):
             env["HSA_ENABLE_SDMA"] = "0"
             env["HIP_FORCE_DEV_KERNARG"] = "1"
             env["GGML_CUDA_ENABLE_UNIFIED_MEMORY"] = "0"
+            want_turbo_q2 = bool(payload["hbm_turbo_q2"]) if payload.get("hbm_turbo_q2") is not None else True
+            if want_turbo_q2 and not is_cpu_only:
+                env["GPU_MAX_HW_QUEUES"] = "2"
+            else:
+                env.pop("GPU_MAX_HW_QUEUES", None)
             if hip_vis:
                 env["HIP_VISIBLE_DEVICES"] = hip_vis
                 env["ROCR_VISIBLE_DEVICES"] = hip_vis
@@ -1493,18 +1913,22 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 env["NCCL_P2P_DISABLE"] = "0"
             sp = _parse_sampling_params(payload)
             b_size, ub_size = ("1024", "256") if (eff_pcie_bw == "x4" or pcie_sync.get("active")) else (("1536", "384") if eff_pcie_bw == "x8" else ("2048", "512"))
+            dpm_high_ok = False if is_cpu_only else _set_hbm2_dpm_level("high")
+            use_no_mmap = should_use_no_mmap(mp, is_cpu_only, ngl, plan["layers"], plan["est_vram_gb"], free_vram_gb)
 
             def _build_cmd(c_split, c_kv, c_ctx, c_ngl, use_fa=True):
                 eff_kv = c_kv if use_fa else "f16"
                 b_use, ub_use = ("512", "256") if is_cpu_only else (b_size, ub_size)
                 cmd_list = [
                     engine_bin, "-m", mp, "-ngl", "0" if is_cpu_only else str(c_ngl), "-c", str(c_ctx),
-                    "-np", "1", "-b", b_use, "-ub", ub_use,
+                    "-np", str(parallel_slots), "-b", b_use, "-ub", ub_use,
                     "-ctk", eff_kv, "-ctv", eff_kv,
                     "--temp", f"{sp['temperature']:.2f}",
                     "--top-p", f"{sp['top_p']:.2f}",
                     "--top-k", str(sp["top_k"]),
                 ]
+                if use_no_mmap and c_ngl >= plan["layers"]:
+                    cmd_list.append("--no-mmap")
                 if is_cpu_only and cpu_threads > 0:
                     cmd_list.extend(["-t", str(cpu_threads)])
                 cmd_list.extend(["-fa", "on" if use_fa else "off"])
@@ -1516,6 +1940,8 @@ def _handle_task_inner(task: dict, stream_cb=None):
                     cmd_list.extend(["--chat-template-kwargs", json.dumps({"reasoning_effort": sp["reasoning_effort"]})])
                 if not is_cpu_only:
                     cmd_list.extend(get_split_args(sel_gpus or gpus, c_split, split_mode=split_mode))
+                if req_mmproj and os.path.isfile(req_mmproj):
+                    cmd_list.extend(["--mmproj", req_mmproj])
                 cmd_list.extend(["--host", "0.0.0.0", "--port", str(port)])
                 return cmd_list
 
@@ -1526,14 +1952,14 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 _wait_port_free(port, timeout_s=15.0)
                 state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa), env, port, wait_s=11.0)
                 retry_note = " | Tu giai phong cong & thu lai"
-            if state == "crashed" and engine_bin == LLAMA_SERVER_GFX906 and os.path.isfile(LLAMA_SERVER):
+            if state == "crashed" and engine_bin in (LLAMA_SERVER_GFX906, LLAMA_SERVER_IACOP, LLAMA_SERVER_FURNACE) and os.path.isfile(LLAMA_SERVER):
                 low_fk = (crash_log or "").lower()
                 if ("unknown model architecture" in low_fk) or ("failed to load model" in low_fk) or ("unsupported" in low_fk):
                     engine_bin = LLAMA_SERVER
                     engine_label = "Mode 1: ROCm gfx906 (Upstream llama.cpp)"
                     cleanup_conflicting_controllers(stop_llama=True, port=port)
                     state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa), env, port, wait_s=11.0)
-                    retry_note = " | Fallback upstream llama.cpp (ho tro kien truc model moi)"
+                    retry_note = " | Tu dong Fallback ve Mode 1 Upstream (ho tro kien truc model moi)"
             if state == "crashed":
                 low_log = (crash_log or "").lower()
                 is_oom = ("out of memory" in low_log) or ("cudamalloc failed" in low_log) or ("failed to allocate" in low_log)
@@ -1571,15 +1997,37 @@ def _handle_task_inner(task: dict, stream_cb=None):
             verb = "Da nap xong" if state == "ready" else "Dang nap"
             gpu_tag = f"GPU {hip_vis}" if hip_vis else f"{num_gpus}x MI50"
             sync_note = f" | PCIe x4 Sync (x{pcie_sync['min_width']} -> da ha card khac ve thap nhat)" if pcie_sync.get("active") else ""
+            _set_infer_concurrency(parallel_slots)
             opt_notes = []
+            if parallel_slots > 1:
+                opt_notes.append(f"{parallel_slots} Agent song song (~{max(1, (ctx // parallel_slots) // 1024)}K/Agent)")
             if cache_reuse > 0:
                 opt_notes.append(f"cache-reuse {cache_reuse}")
             if num_gpus >= 2 and split_mode == "row":
                 opt_notes.append("split-mode row")
             elif num_gpus >= 2 and env.get("NCCL_P2P_DISABLE") == "0":
                 opt_notes.append("mode-mi50 (layer+P2P)")
+            if dpm_high_ok:
+                opt_notes.append("HBM2 DPM=high (<=190W)")
+            if want_turbo_q2 and not is_cpu_only:
+                opt_notes.append("HBM2 Turbo Queue=2")
+            if use_no_mmap and ngl >= plan["layers"]:
+                opt_notes.append("no-mmap")
             opt_tag = f" | {' + '.join(opt_notes)}" if opt_notes else ""
             return {"ok": True, "message": f"[{engine_label}] {verb} {os.path.basename(mp)} len {gpu_tag} ({num_gpus}x MI50, du kien dung {plan['est_vram_gb']:.1f}/{free_vram_gb:.1f} GB VRAM | KV {plan['kv_gb']:.1f} GB | split {split_str}) | -ngl {ngl} -c {ctx} -ctk {kv}{opt_tag}{sync_note}{retry_note}"}
+
+        if cmd == "record_benchmark":
+            items = record_model_benchmark(payload)
+            return {"ok": True, "benchmarks": items, "md_path": BENCHMARKS_MD, "message": f"Da luu ket qua test ({payload.get('model_name')}: {payload.get('gen_tps')} tok/s) vao {BENCHMARKS_MD}."}
+
+        if cmd == "clear_benchmarks":
+            try:
+                if os.path.isfile(BENCHMARKS_JSON):
+                    os.remove(BENCHMARKS_JSON)
+                _write_benchmarks_md([])
+            except Exception:
+                pass
+            return {"ok": True, "benchmarks": [], "message": "Da xoa lich su bao cao toc do model."}
 
         if cmd == "check_p2p":
             info = get_p2p_topology_info(force=True)
@@ -1622,8 +2070,10 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 "port": payload.get("port", LOCAL_LLAMA_PORT),
                 "gpu_mode": payload.get("gpu_mode") or load_gpu_policy()["gpu_mode"],
                 "split_mode": payload.get("split_mode", "layer"),
+                "parallel_slots": _clamp_parallel_slots(payload.get("parallel_slots", DEFAULT_PARALLEL_SLOTS)),
                 "cache_reuse": payload.get("cache_reuse", DEFAULT_CACHE_REUSE),
                 "flash_attn": payload.get("flash_attn", True),
+                "hbm_turbo_q2": payload.get("hbm_turbo_q2", True),
                 "engine_mode": eng_m,
                 "boot_delay_sec": delay_s,
             })
@@ -1943,7 +2393,7 @@ def main():
                 else:
                     result = handle_task(t)
                     out_payload = {"task_id": t["id"], "result": result}
-                    if not is_inferring() and t.get("payload", {}).get("type") in ("start_model", "stop_model", "download_model", "download_schedule_action", "hf_source_add", "hf_source_remove", "hf_bundle_download", "rules_save_doc", "rules_delete_doc", "rules_map_save", "rules_map_delete", "set_gpu_mode", "set_default_model", "clear_default_model"):
+                    if not is_inferring() and t.get("payload", {}).get("type") in ("start_model", "stop_model", "download_model", "download_schedule_action", "hf_source_add", "hf_source_remove", "hf_bundle_download", "rules_save_doc", "rules_delete_doc", "rules_map_save", "rules_map_delete", "set_gpu_mode", "set_default_model", "clear_default_model", "record_benchmark", "clear_benchmarks"):
                         out_payload["telemetry"] = collect_telemetry(include_models=True)
                         last_hb = time.time()
                     api_post(f"{HUB_URL}/api/agent/result", out_payload, token=token)

@@ -1,8 +1,32 @@
-# `buid_mi50_ai_local` — Hệ thống AI Local AMD MI50 (`gfx906`) Lai Go + Python
+![MI50 AI Local Hero Banner](assets/mi50_hero_banner.jpg)
 
-Bộ cài đặt & điều khiển AI Local tối ưu cho **1–N card AMD Radeon Instinct MI50 / Radeon Pro VII (`1002:66a1`, 16GB HBM2)** trên **Ubuntu 22.04 (Main X99)**, dùng kiến trúc lai:
-- **Go Gateway (`go_gateway/`, cổng `:8000`):** Web Console, OpenAI API `/v1/*` và **SSE Token Reverse-Proxy tốc độ cao (`FlushInterval: -1`)** nối thẳng `llama-server (:1234)`, tối thiểu hóa độ trễ khi stream token cho **DeepSeek Harness**.
-- **Python Hardware Controller (`python_ctrl/`, cổng `:8001`):** Quét card MI50 & cảm biến nhiệt/công suất qua sysfs, đọc header `.gguf` tính Auto-VRAM, điều khiển quạt Main X99 (`nct6793` / `nct6775`), Boot Guardian chống mất card X99, và công cụ cập nhật qua SSH từ Windows.
+# `MI50 AI Local` — Hệ thống AI Local AMD Instinct MI50 (`gfx906`) Lai Go + Python
+
+Bộ cài đặt & điều khiển AI Local tối ưu cho **1–N card AMD Radeon Instinct MI50 / Radeon Pro VII (`1002:66a1`, 16GB HBM2)** trên **Ubuntu 22.04 (Main X99)** (hỗ trợ mở rộng CPU+RAM cho Ubuntu / Windows / macOS), dùng kiến trúc lai:
+- **Go Edge Gateway (`:8000`):** Web Console, OpenAI API `/v1/*` và **SSE Token Reverse-Proxy tốc độ cao (`FlushInterval: -1`)** nối thẳng `llama-server (:1234)`, tối thiểu hóa độ trễ khi stream token cho **DeepSeek Harness / Hermes**.
+- **Python Hub & Hardware Controller (`:8001`):** Quét card MI50 & cảm biến nhiệt/công suất qua sysfs, đọc header `.gguf` tính **Auto-VRAM `24K+32K` (chừa 500MB/GPU, ưu tiên `KV: f16`)**, chế độ **Collections (ISTA-DASLab)** ràng buộc chéo File 1 ⇄ N-gram, khóa xung **HBM2 DPM=high (≤190W)**, điều khiển quạt Main X99 (`nct6793` / `nct6775`), Boot Guardian chống mất card X99, và công cụ cập nhật **`SSH online.bat`** (Cloudflare SSH + LAN IP).
+
+---
+
+## Hình ảnh giao diện Web Console
+
+### Tổng quan Web Console (Gọn gàng với công tắc gạt iOS 12 & khung xanh nổi bật)
+![MI50 Web Console Overview](assets/mi50_web_console_overview.jpg)
+
+### Khu vực chọn Model (`Truyền thống` / `[Collections]`), 5 mức VRAM `24K+32K` & `Start/Stop LLM`
+![MI50 Model Control & Smart VRAM Panel](assets/mi50_model_vram_panel.jpg)
+
+### Chế độ Cô lập GPU & Đồng bộ băng thông PCIe P2P (`mode-mi50`)
+![MI50 GPU Isolation & P2P Topology](assets/mi50_gpu_isolation_p2p.jpg)
+
+### Luồng chuyển mô hình an toàn (`Stop LLM` Vàng → Xả VRAM ~0 MB → Chờ 2s → `Start LLM` Xanh lá)
+![MI50 Safe Model Switching Flow](assets/mi50_start_stop_flow.jpg)
+
+### Tải & Hẹn giờ tải Model (HuggingFace / Collections) + Rules & Skills (`.md`) theo từng Model
+![MI50 Downloader & Rules Panel](assets/mi50_downloader_rules.jpg)
+
+### Chat thử AI Local (SSE), Quản lý API Key (`.txt`) & Công cụ cập nhật từ xa `SSH online.bat` (Cloudflare + LAN)
+![MI50 Chat, API Keys & SSH Online Updater](assets/mi50_chat_keys_ssh_tool.jpg)
 
 ---
 

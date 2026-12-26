@@ -70,7 +70,7 @@ const setupHTML = `<!DOCTYPE html>
   <h2>Khoi tao Tai khoan Lan dau</h2>
   <div style="font-size:13px;color:#fbbf24;">Chua co file ma hoa <code>ac.db</code> (hoac vua khoi phuc mac dinh). Bat buoc tao Tai khoan &amp; Mat khau quan tri!</div>
   <form method="POST" action="/setup">
-    <label>Ten tai khoan quan tri (&gt;= 3 ky tu):</label><input name="username" placeholder="vd: adminpro" required minlength="3">
+    <label>Ten tai khoan quan tri (&gt;= 3 ky tu):</label><input name="username" placeholder="vd: quantri_ai" required minlength="3">
     <label>Mat khau moi (&gt;= 6 ky tu):</label><input name="password" type="password" placeholder="Nhap mat khau..." required minlength="6">
     <label>Nhap lai mat khau lan 2:</label><input name="confirm_password" type="password" placeholder="Nhap lai mat khau..." required minlength="6">
     <button type="submit">Tao Tai khoan &amp; Luu ac.db</button>

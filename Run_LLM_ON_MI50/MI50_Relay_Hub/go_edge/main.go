@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"encoding/hex"
@@ -60,6 +61,7 @@ var (
 			DisableCompression:  true,
 		},
 	}
+	ramStore = newRamStreamStore()
 )
 
 const maxChatBodyBytes = 64 * 1024 * 1024
@@ -368,22 +370,21 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 	injectActiveModelRules(payload)
 	outBody, _ := json.Marshal(payload)
 
-	resp, err := doLlamaChatPost(r, llamaBase, outBody)
-	if err != nil {
-		log.Printf("[EDGE] llama dial/post error (%s, stream=%v, body=%dB): %v", edgeClientIP(r), wantStream, len(outBody), err)
-		writeJSON(mw, http.StatusServiceUnavailable, map[string]any{
-			"error": map[string]any{
-				"message": "Model AI (llama-server :1234) chua khoi dong hoac dang nap model. Hay vao Web chon Model -> Khoi dong!",
-				"type":    "server_unavailable",
-			},
-		})
-		return
-	}
-	defer resp.Body.Close()
-
-	if !wantStream || resp.StatusCode >= 400 {
+	if !wantStream {
+		resp, err := doLlamaChatPost(r, llamaBase, outBody)
+		if err != nil {
+			log.Printf("[EDGE] llama dial/post error (%s, stream=false, body=%dB): %v", edgeClientIP(r), len(outBody), err)
+			writeJSON(mw, http.StatusServiceUnavailable, map[string]any{
+				"error": map[string]any{
+					"message": "Model AI (llama-server :1234) chua khoi dong hoac dang nap model. Hay vao Web chon Model -> Khoi dong!",
+					"type":    "server_unavailable",
+				},
+			})
+			return
+		}
+		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			log.Printf("[EDGE] llama HTTP %d (%s, stream=%v, dt=%s)", resp.StatusCode, edgeClientIP(r), wantStream, time.Since(startedAt).Round(time.Millisecond))
+			log.Printf("[EDGE] llama HTTP %d (%s, stream=false, dt=%s)", resp.StatusCode, edgeClientIP(r), time.Since(startedAt).Round(time.Millisecond))
 		}
 		setCORS(mw)
 		if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -396,99 +397,17 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 		return
 	}
 
-	setCORS(mw)
-	mw.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	mw.Header().Set("Cache-Control", "no-cache")
-	mw.Header().Set("X-Accel-Buffering", "no")
-	mw.WriteHeader(http.StatusOK)
-
-	tid := randHex8()
-	chunk0, _ := json.Marshal(map[string]any{
-		"id":      "chatcmpl-" + tid,
-		"object":  "chat.completion.chunk",
-		"created": time.Now().Unix(),
-		"model":   modelName,
-		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": ""}, "finish_reason": nil}},
+	// Streaming path: decoupled RAM buffer producer so GPU generates at 100% continuous speed
+	// with zero network backpressure and instant RAM replay/sync when Harness reconnects after a drop.
+	fp := computeChatFingerprint(ownerKey, modelName, payload)
+	reqJobID := strings.TrimSpace(r.Header.Get("X-MI50-Job-Id"))
+	job, reused := ramStore.FindOrCreate(reqJobID, fp, modelName, func(upCtx context.Context, j *ramStreamJob) {
+		runLlamaToRamProducer(upCtx, llamaBase, outBody, j)
 	})
-	_, _ = mw.Write(append(append([]byte("data: "), chunk0...), []byte("\n\n")...))
-	mw.Flush()
-
-	linesCh := make(chan []byte, 64)
-	errCh := make(chan error, 1)
-	go func() {
-		rd := bufio.NewReaderSize(resp.Body, 64*1024)
-		for {
-			ln, rErr := rd.ReadBytes('\n')
-			if len(ln) > 0 {
-				cp := make([]byte, len(ln))
-				copy(cp, ln)
-				select {
-				case linesCh <- cp:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			if rErr != nil {
-				errCh <- rErr
-				return
-			}
-		}
-	}()
-
-	tick := time.NewTicker(1 * time.Second)
-	defer tick.Stop()
-	lastKa := time.Now()
-	lastData := time.Now()
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case ln := <-linesCh:
-			if _, wErr := mw.Write(ln); wErr != nil {
-				return
-			}
-			if bytes.HasPrefix(bytes.TrimSpace(ln), []byte("data:")) {
-				mw.Flush()
-				now := time.Now()
-				lastKa = now
-				lastData = now
-			}
-		case now := <-tick.C:
-			if now.Sub(lastData) >= 15*time.Second {
-				hb, _ := json.Marshal(map[string]any{
-					"id":      "chatcmpl-" + tid,
-					"object":  "chat.completion.chunk",
-					"created": now.Unix(),
-					"model":   modelName,
-					"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": nil}},
-				})
-				if _, wErr := mw.Write(append(append([]byte("data: "), hb...), []byte("\n\n")...)); wErr != nil {
-					return
-				}
-				mw.Flush()
-				lastKa = now
-				lastData = now
-			} else if now.Sub(lastKa) >= 3*time.Second {
-				if _, wErr := mw.Write([]byte(": keepalive\n\n")); wErr != nil {
-					return
-				}
-				mw.Flush()
-				lastKa = now
-			}
-		case <-errCh:
-			// Drain remaining buffered SSE lines before exiting cleanly
-			for {
-				select {
-				case ln := <-linesCh:
-					_, _ = mw.Write(ln)
-				default:
-					mw.Flush()
-					return
-				}
-			}
-		}
+	if reused {
+		log.Printf("[RAM-BUF] Harness/Client RAM sync HIT job=%s (%s, model=%s)", job.id, edgeClientIP(r), modelName)
 	}
+	streamRamJobToClient(r.Context(), mw, mw, job, reused, 1500*time.Millisecond, ramStore.orphanGr)
 }
 
 func newPyReverseProxy(pyURL *url.URL) *httputil.ReverseProxy {
@@ -523,12 +442,13 @@ func newEdgeMux(pyProxy *httputil.ReverseProxy, llamaAddr, pyAddr string) *http.
 			st = "py_hub_down"
 		}
 		writeJSON(w, code, map[string]any{
-			"ok":        pyOk,
-			"status":    st,
-			"py_hub_ok": pyOk,
-			"service":   "mi50-go-edge+relay-hub",
-			"llama":     llamaAddr,
-			"py_hub":    pyAddr,
+			"ok":         pyOk,
+			"status":     st,
+			"py_hub_ok":  pyOk,
+			"service":    "mi50-go-edge+relay-hub",
+			"llama":      llamaAddr,
+			"py_hub":     pyAddr,
+			"ram_buffer": ramStore.Stats(),
 		})
 	})
 	mux.HandleFunc("/login_key", func(w http.ResponseWriter, r *http.Request) {

@@ -33,6 +33,7 @@ REQUIRED_KERNEL_FLAGS = [
     "amdgpu.aspm=0",
     "amdgpu.bapm=0",
     "amdgpu.gpu_recovery=1",
+    "amdgpu.ppfeaturemask=0xffffffff",
     "iommu=pt",
     "reboot=cold,pci",
 ]
@@ -616,7 +617,7 @@ def install_all(script_path: str):
             log_msg("   GRUB da co du tham so bao ve MI50.")
 
     log_msg("-> [2/4] Ghi cau hinh driver /etc/modprobe.d/amdgpu-mi50.conf & cap nhat initramfs...")
-    modprobe_cfg = "options amdgpu runpm=0 aspm=0 bapm=0 gpu_recovery=1\n"
+    modprobe_cfg = "options amdgpu runpm=0 aspm=0 bapm=0 gpu_recovery=1 ppfeaturemask=0xffffffff\n"
     if read_text(MODPROBE_FILE) != modprobe_cfg.strip():
         write_text(MODPROBE_FILE, modprobe_cfg)
         rc_init, _, _ = run_cmd(["update-initramfs", "-u"], timeout=120)

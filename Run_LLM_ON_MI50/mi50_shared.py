@@ -1518,8 +1518,13 @@ def inspect_hf_repo_bundle(repo_id: str) -> dict:
             "url": f"https://huggingface.co/{rid}/resolve/main/{fn}",
         })
     ngram_files = [x for x in ggufs if "ngram" in x["rfilename"].lower()]
+    draft_files = [
+        x for x in ggufs
+        if os.path.basename(x["rfilename"]).lower().startswith(("dflash", "draft"))
+        or "-draft-" in os.path.basename(x["rfilename"]).lower()
+    ]
     optional_files = [x for x in ggufs if os.path.basename(x["rfilename"]).lower().startswith("mmproj")]
-    main_pool = [x for x in ggufs if x not in ngram_files and x not in optional_files]
+    main_pool = [x for x in ggufs if x not in ngram_files and x not in draft_files and x not in optional_files]
     by_rfn = {x["rfilename"]: x for x in main_pool}
     variants = []
     for f in main_pool:
@@ -1551,6 +1556,7 @@ def inspect_hf_repo_bundle(repo_id: str) -> dict:
         "repo_id": rid,
         "variants": variants,
         "ngram_files": ngram_files,
+        "draft_files": draft_files,
         "optional_files": optional_files,
     }
 
@@ -1559,6 +1565,7 @@ RULES_ROOT_DIR = os.path.expanduser("~/mi50_rules_skills")
 RULES_DIR = os.path.join(RULES_ROOT_DIR, "rules")
 SKILLS_DIR = os.path.join(RULES_ROOT_DIR, "skills")
 MODEL_RULES_MAP_FILE = os.path.join(RULES_ROOT_DIR, "MODEL_RULES_MAP.md")
+HARNESS2_LESSONS_FILE = os.path.join(RULES_ROOT_DIR, "HARNESS2_LESSONS.md")
 ACTIVE_RULES_FILE = os.path.expanduser("~/.mi50_active_rules.md")
 _RULES_LOCK = threading.Lock()
 
@@ -1660,6 +1667,8 @@ def list_rules_and_skills(active_model: str = "") -> dict:
         "root_dir": RULES_ROOT_DIR,
         "map_file": MODEL_RULES_MAP_FILE,
         "active_file": ACTIVE_RULES_FILE,
+        "lessons_file": HARNESS2_LESSONS_FILE,
+        "lessons": load_harness2_lessons(),
         "rules": _scan(RULES_DIR),
         "skills": _scan(SKILLS_DIR),
         "model_map": load_model_rules_map(),
@@ -1754,6 +1763,14 @@ def compile_active_rules_for_model(active_model_name: str) -> dict:
                 txt = open(sp, "r", encoding="utf-8", errors="replace").read().strip()
                 if txt:
                     sections.append(f"# SKILL ({sf})\n{txt}")
+        # Tu dong nap them cac bai hoc da chung minh tu HARNESS2_LESSONS.md cho model dang chay
+        lessons = load_harness2_lessons()
+        rel_lessons = [ls for ls in lessons if ls.get("model") in ("*", mname)][-8:]
+        if rel_lessons:
+            l_lines = ["# HARNESS2 VERIFIED LESSONS (Tu dong hoc tu A/B Probe)"]
+            for ls in rel_lessons:
+                l_lines.append(f"- [{ls.get('winning_variant','')}, +{ls.get('score_delta',0)}d] {ls.get('lesson','')}")
+            sections.append("\n".join(l_lines))
 
     compiled = "\n\n---\n\n".join(sections).strip()
     tmp = f"{ACTIVE_RULES_FILE}.tmp.{os.getpid()}"
@@ -1766,3 +1783,164 @@ def compile_active_rules_for_model(active_model_name: str) -> dict:
         "enabled": bool(matched and matched.get("enabled") and compiled),
         "bytes": len(compiled.encode("utf-8")),
     }
+
+
+def load_harness2_lessons() -> list:
+    """Doc thu vien bai hoc da chung minh (HARNESS2_LESSONS.md)."""
+    _ensure_rules_dirs()
+    out = []
+    if not os.path.isfile(HARNESS2_LESSONS_FILE):
+        return out
+    try:
+        for ln in open(HARNESS2_LESSONS_FILE, "r", encoding="utf-8", errors="replace").read().splitlines():
+            s = ln.strip()
+            if not s.startswith("|") or s.startswith("|---") or "| Model |" in s:
+                continue
+            parts = [p.strip() for p in s.strip("|").split("|")]
+            if len(parts) >= 5:
+                try:
+                    delta = int(parts[3].replace("+", "").replace("d", "").strip() or 0)
+                except Exception:
+                    delta = 0
+                out.append({
+                    "time": parts[0],
+                    "model": parts[1],
+                    "winning_variant": parts[2],
+                    "score_delta": delta,
+                    "lesson": parts[4],
+                })
+    except Exception:
+        pass
+    return out
+
+
+def _write_harness2_lessons(rows: list):
+    _ensure_rules_dirs()
+    lines = [
+        "# MI50 Harness2 Verified Lessons Library",
+        "",
+        "| Thoi gian | Model | Bien the thang | Chenh lech | Bai hoc da chung minh |",
+        "| :--- | :--- | :--- | :---: | :--- |",
+    ]
+    for r in rows[-40:]:
+        d_s = f"{int(r.get('score_delta', 0)):+d}"
+        les = str(r.get("lesson", "")).replace("|", "/").replace("\n", " ").strip()[:220]
+        lines.append(f"| {r.get('time', '')} | {r.get('model', '*')} | {r.get('winning_variant', '')} | {d_s} | {les} |")
+    tmp = f"{HARNESS2_LESSONS_FILE}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, HARNESS2_LESSONS_FILE)
+
+
+def save_harness2_lesson(model_key: str, winning_variant: str, score_delta: int, lesson_text: str) -> dict:
+    rows = load_harness2_lessons()
+    mk = str(model_key or "*").strip() or "*"
+    les = str(lesson_text or "").replace("|", "/").replace("\n", " ").strip()[:220]
+    if not les:
+        return {"ok": False, "message": "Noi dung bai hoc rong!"}
+    # Deduplicate bai hoc trung nhau
+    rows = [r for r in rows if not (r.get("model") == mk and r.get("lesson", "").lower() == les.lower())]
+    rows.append({
+        "time": time.strftime("%Y-%m-%d %H:%M"),
+        "model": mk,
+        "winning_variant": str(winning_variant or "Composed").strip(),
+        "score_delta": int(score_delta or 0),
+        "lesson": les,
+    })
+    _write_harness2_lessons(rows)
+    return {"ok": True, "lessons": rows, "path": HARNESS2_LESSONS_FILE, "message": f"Da ghi bai hoc Harness2 cho '{mk}' vao HARNESS2_LESSONS.md."}
+
+
+def clear_harness2_lessons() -> dict:
+    _write_harness2_lessons([])
+    return {"ok": True, "lessons": [], "message": "Da xoa trang thu vien bai hoc HARNESS2_LESSONS.md."}
+
+
+def evaluate_probe_response(answer: str, expected_keywords: list = None, forbidden_keywords: list = None, require_code_block: bool = False, max_chars: int = 3500) -> dict:
+    """Cham diem khach quan 0-100 cho tung bien the Rule/Skill trong vong lap Harness2 Probe."""
+    txt = str(answer or "").strip()
+    low = txt.lower()
+    exp = [str(k).strip() for k in (expected_keywords or []) if str(k).strip()]
+    forb = [str(k).strip() for k in (forbidden_keywords or []) if str(k).strip()]
+
+    if not txt:
+        return {"score": 0, "passed": False, "breakdown": "Tra loi rong (0/100)"}
+
+    # 1) Tieu chi bat buoc (40 diem)
+    if exp:
+        hits = [k for k in exp if k.lower() in low]
+        kw_score = int(round(40 * len(hits) / len(exp)))
+        kw_note = f"KW {len(hits)}/{len(exp)} ({kw_score}/40)"
+    else:
+        kw_score = 40 if len(txt) >= 30 else 20
+        kw_note = f"No-KW ({kw_score}/40)"
+
+    # 2) Khong vi pham tu cam (20 diem)
+    bad_hits = [k for k in forb if k.lower() in low]
+    forb_score = 20 if not bad_hits else max(0, 20 - 10 * len(bad_hits))
+    forb_note = f"Cam {len(bad_hits)} ({forb_score}/20)"
+
+    # 3) Cau truc & Code block (20 diem)
+    has_code = ("```" in txt)
+    if require_code_block:
+        struct_score = 20 if (has_code and txt.count("```") >= 2) else (8 if has_code else 0)
+        struct_note = f"Code={'OK' if struct_score == 20 else 'THIEU'} ({struct_score}/20)"
+    else:
+        struct_score = 20 if len(txt) >= 40 else 12
+        struct_note = f"Struct ({struct_score}/20)"
+
+    # 4) Suc tich & khong cat cut (20 diem)
+    lim = max(300, int(max_chars or 3500))
+    if len(txt) <= lim:
+        conc_score = 20
+    elif len(txt) <= int(lim * 1.4):
+        conc_score = 12
+    else:
+        conc_score = 5
+    conc_note = f"Len={len(txt)}c ({conc_score}/20)"
+
+    total = max(0, min(100, kw_score + forb_score + struct_score + conc_score))
+    passed = (total >= 70) and (not bad_hits) and (not require_code_block or has_code)
+    return {"score": total, "passed": passed, "breakdown": f"{kw_note} | {forb_note} | {struct_note} | {conc_note}"}
+
+
+def propose_rule_variants(base_rule_text: str, task_prompt: str = "", lessons: list = None, require_code_block: bool = False) -> list:
+    """De xuat 3 bien the Harness2 (A Baseline / B Guardrail+Lessons / C Compact Precision) de Probe tren 1-3 slot MI50."""
+    base = str(base_rule_text or "").strip()
+    les_lines = []
+    for ls in (lessons or [])[-5:]:
+        t = str(ls.get("lesson", "")).strip()
+        if t:
+            les_lines.append(f"- {t}")
+    les_block = ("\n\n## Verified Lessons\n" + "\n".join(les_lines)) if les_lines else ""
+
+    code_clause = "\n- Bat buoc trinh bay ma nguon trong khoi markdown ```...``` hoan chinh, co the chay ngay." if require_code_block else ""
+    var_a = base or "# Baseline Rule\nTra loi chinh xac, trung thuc va ngan gon theo yeu cau nguoi dung."
+
+    var_b = (
+        (base + "\n\n" if base else "")
+        + "## Harness2 Execution Guardrails\n"
+        + "- Kiem tra ky tung rang buoc va tu khoa trong yeu cau truoc khi ket luan.\n"
+        + "- Khong doan mo, khong bia dat API/thong so khong ton tai.\n"
+        + "- Trinh bay co cau truc ro rang, di thang vao giai phap va xac minh edge-case."
+        + code_clause
+        + les_block
+    ).strip()
+
+    # Compact high-signal version: giu cac dong quan trong nhat + checklist tu kiem
+    compact_core = "\n".join([ln.strip() for ln in base.splitlines() if ln.strip()][:14]) if base else "Tra loi chinh xac, ngan gon, dung trong tam."
+    var_c = (
+        "# Compact Precision Rule\n"
+        + compact_core
+        + "\n\n## Self-Check Truoc Khi Tra Loi\n"
+        + "1. Da dap ung du 100% tieu chi yeu cau chua?\n"
+        + "2. Da loai bo phan thua va tranh loi logic/cu phap chua?\n"
+        + "3. Giu cau tra loi suc tich, de kiem chung."
+        + code_clause
+    ).strip()
+
+    return [
+        {"id": "A_Baseline", "label": "A. Rule Goc (Baseline)", "rule_text": var_a, "lesson_hint": "Rule goc dang hoat dong on dinh nhat cho tac vu nay."},
+        {"id": "B_Guardrail_Lessons", "label": "B. Guardrail + Lessons (Harness2)", "rule_text": var_b, "lesson_hint": "Them Guardrail kiem tra rang buoc + Verified Lessons giup giam ao giac va tang do chinh xac."},
+        {"id": "C_Compact_Precision", "label": "C. Compact Precision (Self-Check)", "rule_text": var_c, "lesson_hint": "Nen Rule ngan gon + Checklist 3 buoc tu kiem giup model 30B-35B tuan thu dung dinh dang va suc tich hon."},
+    ]

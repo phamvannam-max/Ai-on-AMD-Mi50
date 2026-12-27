@@ -36,6 +36,7 @@ class TestMi50Core(unittest.TestCase):
     def test_02_relay_server_js_syntax(self):
         rs = os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py")
         src = open(rs, encoding="utf-8").read()
+        self.assertIn("function escHtml(", src, "Thieu ham escHtml trong relay_server.py!")
         blocks = re.findall(r"<script[^>]*>(.*?)</script>", src, re.S)
         self.assertGreaterEqual(len(blocks), 1, "Khong tim thay block <script> trong relay_server.py")
         for idx, code in enumerate(blocks):
@@ -228,6 +229,213 @@ class TestMi50Core(unittest.TestCase):
         self.assertIn('id="defTurboQ2Sw"', rs)
         ua_src = open(os.path.join(ROOT, "MI50_Relay_Hub", "ubuntu_agent.py"), encoding="utf-8").read()
         self.assertIn('GPU_MAX_HW_QUEUES', ua_src)
+
+    def test_12_universal_tiered_cache_moe_and_dense(self):
+        import ubuntu_agent as ua
+
+        moe_meta = {"block_count": 40, "expert_count": 128, "is_moe": True}
+        dense_meta = {"block_count": 64, "expert_count": 0, "is_moe": False}
+
+        # 1) OFF -> disabled
+        p_off = ua.compute_tiered_cache_plan("off", moe_meta, 36.0, 4.0, 31.5, num_gpus=2, cpu_cores=28)
+        self.assertFalse(p_off["enabled"])
+        self.assertEqual(p_off["cli_flags"], [])
+
+        # 2) Oversized MoE (36 GB on 31.5 GB VRAM) in Auto -> --n-cpu-moe + --moe-cache-mib + --moe-cache-cpu-share
+        p_moe_auto = ua.compute_tiered_cache_plan("auto", moe_meta, 36.0, 4.0, 31.5, num_gpus=2, cpu_cores=28)
+        self.assertTrue(p_moe_auto["enabled"])
+        self.assertEqual(p_moe_auto["force_ngl"], 999)
+        self.assertIn("--n-cpu-moe", p_moe_auto["cli_flags"])
+        self.assertIn("--moe-cache-mib", p_moe_auto["cli_flags"])
+        self.assertIn("--moe-cache-cpu-share", p_moe_auto["cli_flags"])
+
+        # 3) MoE Oversize (>32GB Kimi-K3 style) -> --cpu-moe + HBM2 LRU cache
+        p_moe_ov = ua.compute_tiered_cache_plan("oversize", moe_meta, 60.0, 4.0, 31.5, num_gpus=2, cpu_cores=28)
+        self.assertIn("--cpu-moe", p_moe_ov["cli_flags"])
+        self.assertIn("--moe-cache-mib", p_moe_ov["cli_flags"])
+
+        # 4) Dense model (e.g. 28GB Q8 Dense on 31.5 GB VRAM) -> -fit on + -fitt + -lm auto
+        p_dense = ua.compute_tiered_cache_plan("auto", dense_meta, 28.0, 4.0, 31.5, num_gpus=2, cpu_cores=28)
+        self.assertTrue(p_dense["enabled"])
+        self.assertFalse(p_dense["is_moe"])
+        self.assertIn("-fit", p_dense["cli_flags"])
+        self.assertIn("-fitt", p_dense["cli_flags"])
+        self.assertIn("-lm", p_dense["cli_flags"])
+
+        # 5) Auto-trigger Logic 2: LLM > VRAM -> auto enable + perf warning
+        a_llm = ua.auto_resolve_tiered_cache("off", 36.0, 2.0, 31.5, num_gpus=2)
+        self.assertTrue(a_llm["auto_triggered"])
+        self.assertEqual(a_llm["trigger_reason"], "llm_exceeds_vram")
+        self.assertIn(a_llm["mode"], ("auto", "oversize"))
+        self.assertIn("giam", a_llm["perf_warning"].lower())
+
+        # 6) Auto-trigger Logic 1: Context Window pushes total > VRAM -> auto enable max_ctx + perf warning
+        a_ctx = ua.auto_resolve_tiered_cache("off", 26.0, 9.0, 31.5, num_gpus=2)
+        self.assertTrue(a_ctx["auto_triggered"])
+        self.assertEqual(a_ctx["trigger_reason"], "ctx_exceeds_vram")
+        self.assertEqual(a_ctx["mode"], "max_ctx")
+        self.assertIn("giam", a_ctx["perf_warning"].lower())
+
+        # 7) Fits cleanly inside GPU VRAM -> stays OFF
+        a_ok = ua.auto_resolve_tiered_cache("off", 16.6, 5.1, 31.5, num_gpus=2)
+        self.assertFalse(a_ok["auto_triggered"])
+        self.assertEqual(a_ok["mode"], "off")
+
+    def test_13_harness2_rules_optimizer_and_lessons(self):
+        import shutil
+        import mi50_shared as ms
+
+        # 1) Propose 3 distinct variants (A Baseline, B Guardrail+Lessons, C Compact)
+        vars3 = ms.propose_rule_variants("# Rule goc\nViet code sach.", "Viet ham doc JSON", lessons=[{"lesson": "Luon dung encoding utf-8"}], require_code_block=True)
+        self.assertEqual(len(vars3), 3)
+        self.assertIn("utf-8", vars3[1]["rule_text"])
+        self.assertIn("```", vars3[1]["rule_text"])
+
+        # 2) Objective evaluator distinguishes passing vs failing answers
+        ev_good = ms.evaluate_probe_response("```python\nimport json\ntry:\n    pass\nexcept Exception:\n    pass\n```", ["json", "try"], ["eval"], require_code_block=True)
+        ev_bad = ms.evaluate_probe_response("Dung eval() la xong", ["json", "try"], ["eval"], require_code_block=True)
+        self.assertTrue(ev_good["passed"])
+        self.assertGreater(ev_good["score"], ev_bad["score"] + 40)
+
+        # 3) Lessons persist & auto-compile into active rules file
+        td = tempfile.mkdtemp(prefix="mi50_h2_test_")
+        try:
+            rdir = os.path.join(td, "rules")
+            sdir = os.path.join(td, "skills")
+            mfile = os.path.join(td, "MODEL_RULES_MAP.md")
+            lfile = os.path.join(td, "HARNESS2_LESSONS.md")
+            afile = os.path.join(td, ".mi50_active_rules.md")
+            with patch.object(ms, "RULES_ROOT_DIR", td), \
+                 patch.object(ms, "RULES_DIR", rdir), \
+                 patch.object(ms, "SKILLS_DIR", sdir), \
+                 patch.object(ms, "MODEL_RULES_MAP_FILE", mfile), \
+                 patch.object(ms, "HARNESS2_LESSONS_FILE", lfile), \
+                 patch.object(ms, "ACTIVE_RULES_FILE", afile):
+                ms.save_md_doc("rule", "coder.md", "# Rule\nTra loi ngan gon.")
+                ms.upsert_model_rule_mapping("*", True, "coder.md", [])
+                ms.save_harness2_lesson("*", "B. Guardrail", 25, "Luon kiem tra ngoai le truoc khi ghi file.")
+                c = ms.compile_active_rules_for_model("Qwen4.gguf")
+                self.assertTrue(c["enabled"])
+                compiled = open(afile, encoding="utf-8").read()
+                self.assertIn("HARNESS2 VERIFIED LESSONS", compiled)
+                self.assertIn("Luon kiem tra ngoai le", compiled)
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
+    def test_14_muse_glimmer_dflash_bundle_detection(self):
+        import io
+        import json
+        import mi50_shared as ms
+
+        fake_hf = {
+            "siblings": [
+                {"rfilename": "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S.gguf", "lfs": {"size": 13440000000}},
+                {"rfilename": "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", "lfs": {"size": 12630000000}},
+                {"rfilename": "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf", "lfs": {"size": 1880000000}},
+                {"rfilename": "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "lfs": {"size": 2060000000}},
+                {"rfilename": "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf", "lfs": {"size": 3850000000}},
+            ]
+        }
+        class _FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps(fake_hf).encode("utf-8")
+
+        with patch("urllib.request.urlopen", return_value=_FakeResp()):
+            res = ms.inspect_hf_repo_bundle("ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF")
+        self.assertEqual(len(res["variants"]), 2)
+        self.assertEqual(len(res["draft_files"]), 1)
+        self.assertEqual(res["draft_files"][0]["basename"], "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf")
+        self.assertEqual(len(res["optional_files"]), 2)
+        self.assertEqual(res["ngram_files"], [])
+
+    def test_15_maxspeed_v2_hip_graphs_and_spec_decoding(self):
+        import ubuntu_agent as ua
+
+        # 1) Rejected ngram_cache (-38% regression) & invalid spec_mode must sanitize to 'off'
+        self.assertEqual(ua._norm_spec_mode("ngram_cache"), "off")
+        self.assertEqual(ua._norm_spec_mode("ngram-cache"), "off")
+        self.assertEqual(ua._norm_spec_mode("invalid_xyz"), "off")
+        self.assertEqual(ua._norm_spec_mode("ngram-mod"), "ngram_mod")
+        self.assertEqual(ua._norm_spec_mode("draft_ngram"), "draft_ngram")
+
+        # 2) Safe Stable default ('auto' -> 2048/512) vs explicit 'l2_fast' (1024/256) vs 'xl' (4096/1024)
+        r_auto = ua.resolve_maxspeed_v2_flags(spec_mode="ngram_mod", batch_preset="auto", hip_graphs=True)
+        self.assertEqual((r_auto["b_size"], r_auto["ub_size"]), ("2048", "512"))
+        self.assertEqual(r_auto["spec_type_arg"], "ngram-mod")
+        self.assertTrue(r_auto["hip_graphs"])
+        r_l2 = ua.resolve_maxspeed_v2_flags(spec_mode="off", batch_preset="l2_fast", hip_graphs=False)
+        self.assertEqual((r_l2["b_size"], r_l2["ub_size"]), ("1024", "256"))
+        self.assertFalse(r_l2["hip_graphs"])
+        r_xl = ua.resolve_maxspeed_v2_flags(spec_mode="off", batch_preset="xl")
+        self.assertEqual((r_xl["b_size"], r_xl["ub_size"]), ("4096", "1024"))
+
+        # 3) Missing draft_path degrades gracefully without crashing
+        r_nodr = ua.resolve_maxspeed_v2_flags(spec_mode="draft_ngram", draft_path="/nonexistent/dflash.gguf")
+        self.assertEqual(r_nodr["spec_mode"], "ngram_mod")
+        self.assertFalse(r_nodr["use_draft"])
+        r_nodr2 = ua.resolve_maxspeed_v2_flags(spec_mode="draft", draft_path="/nonexistent/dflash.gguf")
+        self.assertEqual(r_nodr2["spec_mode"], "off")
+
+        # 4) Existing dflash file + draft_ngram -> chained 'draft-dflash,ngram-mod'
+        with tempfile.NamedTemporaryFile(prefix="dflash-Muse-", suffix=".gguf", delete=False) as tf:
+            dp = tf.name
+        try:
+            r_combo = ua.resolve_maxspeed_v2_flags(spec_mode="draft_ngram", draft_path=dp)
+            self.assertTrue(r_combo["use_draft"])
+            self.assertEqual(r_combo["spec_type_arg"], "draft-dflash,ngram-mod")
+            self.assertEqual(r_combo["draft_max"], 16)
+            self.assertEqual((r_combo["ngram_size_n"], r_combo["ngram_size_m"]), (12, 48))
+            # Backward compat: Collection passes draft_path with spec_mode='off' -> auto 'draft-dflash'
+            r_compat = ua.resolve_maxspeed_v2_flags(spec_mode="off", draft_path=dp)
+            self.assertTrue(r_compat["use_draft"])
+            self.assertEqual(r_compat["spec_type_arg"], "draft-dflash")
+            # Auto-Smart v3 default: Muse + available DFlash + headroom >= 2.5GB -> draft_ngram
+            r_smart_muse = ua.resolve_maxspeed_v2_flags(
+                spec_mode="auto",
+                model_path="/home/ai/models/Muse-Glimmer-1.5-30B-IQ3_S.gguf",
+                available_drafts=[{"path": dp, "size_gb": 1.4}],
+                vram_headroom_gb=8.0,
+            )
+            self.assertEqual(r_smart_muse["spec_mode"], "draft_ngram")
+            self.assertTrue(r_smart_muse["use_draft"])
+            # Auto-Smart v3 low VRAM headroom (< 2.5GB) -> safely downgrades to ngram_mod (0 VRAM)
+            r_smart_low = ua.resolve_maxspeed_v2_flags(
+                spec_mode="auto",
+                model_path="/home/ai/models/Muse-Glimmer-1.5-30B-IQ3_S.gguf",
+                available_drafts=[{"path": dp, "size_gb": 1.4}],
+                vram_headroom_gb=1.2,
+            )
+            self.assertEqual(r_smart_low["spec_mode"], "ngram_mod")
+            self.assertFalse(r_smart_low["use_draft"])
+            # Auto-Smart v3 on classic .gguf (no draft) -> ngram_mod (0 VRAM) with tuned params
+            r_smart_classic = ua.resolve_maxspeed_v2_flags(
+                spec_mode="auto",
+                model_path="/home/ai/models/Llama-3.3-70B-Q4_K_M.gguf",
+                available_drafts=[{"path": dp, "size_gb": 1.4}],
+                vram_headroom_gb=10.0,
+            )
+            self.assertEqual(r_smart_classic["spec_mode"], "ngram_mod")
+            self.assertEqual(r_smart_classic["draft_min"], 2)
+            self.assertEqual(r_smart_classic["draft_max"], 16)
+        finally:
+            if os.path.exists(dp):
+                os.remove(dp)
+
+        # 5) Web Console HTML balance, unique IDs, and Max-Speed v2 controls present
+        rs = open(os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py"), encoding="utf-8").read()
+        for cid in ("hipGraphsSw", "defHipGraphsSw", "specDecodeSw", "defSpecDecodeSw", "specModeSel", "specDraftSel", "batchPresetSel", "engineModelSuggestBox", "btnAutoBestMode", "autoModePerModelSw", "chReasonSel", "btnDefPickTrad", "btnDefPickCol", "btnDefAutoBestMode", "defAutoModePerModelSw", "defCollectionFilesPanel", "defEngineModelSuggestBox", "defEngActivePill"):
+            self.assertIn(f'id="{cid}"', rs, f"Thieu control Max-Speed v2: {cid}")
+        self.assertIn("function renderEngineModeSuggestions()", rs)
+        self.assertIn("function onModelSelChanged()", rs)
+        self.assertIn("function _pickSupportedReasonLevel(", rs)
+        self.assertIn("async function applySuggestedModesForModel(", rs)
+        bodies = re.findall(r"<body[\s\S]*?</body>", rs)
+        self.assertGreaterEqual(len(bodies), 1)
+        for html in bodies:
+            self.assertEqual(len(re.findall(r"<div\b", html)), len(re.findall(r"</div>", html)), "The <div> khong can bang trong relay_server.py!")
+            ids = re.findall(r'\bid="([^"]+)"', html)
+            self.assertEqual(len(ids), len(set(ids)), f"Trung id trong HTML: {[x for x in set(ids) if ids.count(x) > 1]}")
 
 
 if __name__ == "__main__":

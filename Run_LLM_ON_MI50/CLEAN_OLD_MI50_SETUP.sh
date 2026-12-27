@@ -27,11 +27,12 @@ OLD_UNITS=(
   mi50-dashboard.service
   mi50-hw-ctrl.service
   mi50-gateway.service
+  mi50-power-cap.service
 )
 for u in "${OLD_UNITS[@]}"; do
   sudo systemctl disable --now "$u" 2>/dev/null || true
 done
-sudo systemctl mask mi50-ai.service llm-model.service mi50fan.service mi50-public-hub.service 2>/dev/null || true
+sudo systemctl mask mi50-ai.service llm-model.service mi50fan.service mi50-public-hub.service mi50-power-cap.service 2>/dev/null || true
 sudo rm -f /etc/systemd/system/mi50-translator.service \
            /etc/systemd/system/mi50-qwen-cpu.service \
            /etc/systemd/system/mi50-dashboard.service

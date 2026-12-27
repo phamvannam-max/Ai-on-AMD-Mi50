@@ -92,6 +92,22 @@ LAB_EXPERIMENTS = [
         "args": "-fa 1 -b 2048 -ub 512 -p 512 -n 128 -r 2",
         "mode_key": "rocm_gfx906",
     },
+    {
+        "id": "exp08_furnace_q2_l2_fast_graphs_on",
+        "title": "Mode 3: Furnace + Q=2 + HIP Graphs ON + L2 Fast (-b 1024 -ub 256)",
+        "engine_bin": "$HOME/mi50_rocm_engine/llamacpp-furnace/build/bin/llama-bench",
+        "env": "HSA_OVERRIDE_GFX_VERSION=9.0.6 HSA_ENABLE_SDMA=0 HIP_FORCE_DEV_KERNARG=1 GGML_CUDA_ENABLE_UNIFIED_MEMORY=0 NCCL_P2P_DISABLE=0 GPU_MAX_HW_QUEUES=2",
+        "args": "-fa 1 -b 1024 -ub 256 -p 512 -n 128 -r 2",
+        "mode_key": "gfx906_furnace",
+    },
+    {
+        "id": "exp09_furnace_q2_graphs_off_control",
+        "title": "Mode 3: Furnace + Q=2 + HIP Graphs OFF (Doi chieu GGML_CUDA_DISABLE_GRAPHS=1)",
+        "engine_bin": "$HOME/mi50_rocm_engine/llamacpp-furnace/build/bin/llama-bench",
+        "env": "HSA_OVERRIDE_GFX_VERSION=9.0.6 HSA_ENABLE_SDMA=0 HIP_FORCE_DEV_KERNARG=1 GGML_CUDA_ENABLE_UNIFIED_MEMORY=0 NCCL_P2P_DISABLE=0 GPU_MAX_HW_QUEUES=2 GGML_CUDA_DISABLE_GRAPHS=1",
+        "args": "-fa 1 -b 2048 -ub 512 -p 512 -n 128 -r 2",
+        "mode_key": "gfx906_furnace",
+    },
 ]
 
 

@@ -9,6 +9,7 @@ import glob
 import http.client
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -70,6 +71,295 @@ DEFAULT_CACHE_REUSE = 512
 MIN_PARALLEL_SLOTS = 1
 MAX_PARALLEL_SLOTS = 3
 DEFAULT_PARALLEL_SLOTS = 1
+VALID_TIERED_CACHE_MODES = ("off", "auto", "max_ctx", "oversize")
+VALID_SPEC_MODES = ("auto", "off", "ngram_mod", "ngram_simple", "draft", "draft_ngram")
+VALID_BATCH_PRESETS = ("auto", "l2_fast", "standard", "xl")
+
+
+def _norm_tiered_cache_mode(val) -> str:
+    s = str(val or "off").strip().lower()
+    return s if s in VALID_TIERED_CACHE_MODES else "off"
+
+
+def _norm_spec_mode(val, default: str = "off") -> str:
+    if val is None or str(val).strip() == "":
+        return default if default in VALID_SPEC_MODES else "off"
+    s = str(val).strip().lower().replace("-", "_")
+    return s if s in VALID_SPEC_MODES else "off"
+
+
+def _norm_batch_preset(val) -> str:
+    s = str(val or "auto").strip().lower()
+    return s if s in VALID_BATCH_PRESETS else "auto"
+
+
+def auto_match_draft_for_model(model_path: str, available_drafts: list = None) -> str:
+    """Tu dong tim file Draft Model (.gguf nho / DFlash-2) cung ho tokenizer voi model chinh.
+    Chi ghep khi khop ho (tranh lech vocab). Ho tro ca Collections (Muse+DFlash) lan .gguf co dien (Qwen3/Qwen2.5/Llama3/Gemma3/DeepSeek)."""
+    mp = str(model_path or "").strip()
+    if not mp or not available_drafts:
+        return ""
+    m_base = os.path.basename(mp).lower()
+    m_low = (m_base + " " + mp.lower())
+    m_real = os.path.realpath(mp) if os.path.exists(mp) else mp
+
+    cands = []
+    for d in available_drafts:
+        dp = d.get("path", "") if isinstance(d, dict) else str(d or "")
+        if not dp or not os.path.isfile(dp):
+            continue
+        if (os.path.realpath(dp) if os.path.exists(dp) else dp) == m_real:
+            continue
+        d_base = os.path.basename(dp).lower()
+        sz = float(d.get("size_gb", 0) or 0) if isinstance(d, dict) else 0.0
+        # 1) DFlash-2 (Muse-Glimmer-1.5)
+        if "dflash" in d_base:
+            if "muse" in m_low and "muse" in d_base:
+                cands.append((100, sz, dp))
+            continue
+        # 2) Classic .gguf small draft models matching exact tokenizer family
+        fam_rules = [
+            (r"qwen[-_]?3(?![._]?[58])", r"qwen[-_]?3(?![._]?[58]).*(0\.5b|0\.6b|1\.5b|1\.7b)"),
+            (r"qwen[-_]?2\.5", r"qwen[-_]?2\.5.*(0\.5b|1\.5b)"),
+            (r"llama[-_]?3", r"llama[-_]?3(\.2)?.*(1b|3b)"),
+            (r"gemma[-_]?3", r"gemma[-_]?3.*(270m|1b)"),
+            (r"deepseek[-_]?r1", r"deepseek[-_]?r1.*1\.5b"),
+        ]
+        for m_pat, d_pat in fam_rules:
+            if re.search(m_pat, m_base) and re.search(d_pat, d_base):
+                cands.append((80, sz, dp))
+                break
+    if not cands:
+        return ""
+    cands.sort(key=lambda x: (-x[0], x[1]))
+    return cands[0][2]
+
+
+def resolve_maxspeed_v2_flags(
+    spec_mode: str = "auto",
+    draft_path: str = "",
+    batch_preset: str = "auto",
+    eff_pcie_bw: str = "auto",
+    pcie_sync_active: bool = False,
+    is_cpu_only: bool = False,
+    hip_graphs: bool = True,
+    model_path: str = "",
+    available_drafts: list = None,
+    vram_headroom_gb: float = 99.0,
+) -> dict:
+    """Tinh toan co MI50 Max-Speed v3 (Turbo Draft / Spec Auto-Smart, mac dinh BAT tru khi tat):
+    - HIP Graphs ON (+14.3% Qwen4 MoE, +2.3% Muse Dense): tat bang GGML_CUDA_DISABLE_GRAPHS=1.
+    - Batch preset: standard (2048/512) | l2_fast (1024/256, +10.2% PP Qwen4) | xl (4096/1024).
+    - Speculative Decoding v3:
+      * 'auto' (mac dinh BAT): tu chon 'draft_ngram' neu co DFlash/Draft cung ho & VRAM du >=2.5GB, nguoc lai 'ngram_mod' (0 VRAM, chay cho 100% .gguf co dien & Qwen4).
+      * Tinh chinh sau --draft-max / --draft-min / --draft-p-min / --spec-ngram-size-n/m.
+      * Loai bo ngram-cache (-38%). Chi tat khi nguoi dung chu dong chon 'off'."""
+    sm = _norm_spec_mode(spec_mode, default="auto")
+    dp = str(draft_path or "").strip()
+    has_draft = bool(dp and os.path.isfile(dp))
+    # Tuong thich nguoc Collections: neu chi truyen draft_path (vd dflash) ma spec_mode='off' -> auto 'draft'
+    if sm == "off" and has_draft:
+        sm = "draft"
+    if sm == "auto":
+        if not has_draft and model_path:
+            auto_dp = auto_match_draft_for_model(model_path, available_drafts or [])
+            if auto_dp and os.path.isfile(auto_dp):
+                dp = auto_dp
+                has_draft = True
+        if has_draft and (not is_cpu_only) and float(vram_headroom_gb) >= 2.5:
+            sm = "draft_ngram"
+        else:
+            sm = "ngram_mod"
+    if sm in ("draft", "draft_ngram") and not has_draft:
+        if model_path:
+            auto_dp = auto_match_draft_for_model(model_path, available_drafts or [])
+            if auto_dp and os.path.isfile(auto_dp):
+                dp = auto_dp
+                has_draft = True
+        if not has_draft:
+            sm = "ngram_mod" if sm == "draft_ngram" else "off"
+
+    bp = _norm_batch_preset(batch_preset)
+    if is_cpu_only:
+        b_size, ub_size = "512", "256"
+    elif eff_pcie_bw == "x4" or pcie_sync_active:
+        b_size, ub_size = "1024", "256"
+    elif bp == "l2_fast":
+        b_size, ub_size = "1024", "256"
+    elif bp == "xl":
+        b_size, ub_size = "4096", "1024"
+    elif bp == "standard":
+        b_size, ub_size = "2048", "512"
+    elif eff_pcie_bw == "x8":
+        b_size, ub_size = "1536", "384"
+    else:
+        # Safe Stable Profile: mac dinh 'auto' giu chuan on dinh 2048/512 (chon 'l2_fast' de bat 1024/256)
+        b_size, ub_size = "2048", "512"
+
+    spec_type_arg = ""
+    use_draft = False
+    is_dflash = False
+    draft_max = 16
+    draft_min = 2
+    draft_p_min = ""
+    ngram_size_n = 0
+    ngram_size_m = 0
+
+    if sm == "ngram_mod":
+        spec_type_arg = "ngram-mod"
+        draft_max = 16
+        draft_min = 2
+        ngram_size_n = 12
+        ngram_size_m = 48
+    elif sm == "ngram_simple":
+        spec_type_arg = "ngram-simple"
+        draft_max = 16
+        draft_min = 2
+        ngram_size_n = 12
+        ngram_size_m = 48
+    elif sm in ("draft", "draft_ngram") and has_draft:
+        use_draft = True
+        is_dflash = "dflash" in os.path.basename(dp).lower()
+        base_spec = "draft-dflash" if is_dflash else "draft-simple"
+        spec_type_arg = f"{base_spec},ngram-mod" if sm == "draft_ngram" else base_spec
+        draft_max = 16 if is_dflash else 8
+        draft_min = 1
+        draft_p_min = "" if is_dflash else "0.70"
+        if sm == "draft_ngram":
+            ngram_size_n = 12
+            ngram_size_m = 48
+
+    return {
+        "hip_graphs": bool(hip_graphs),
+        "spec_mode": sm,
+        "spec_type_arg": spec_type_arg,
+        "use_draft": use_draft,
+        "is_dflash": is_dflash,
+        "draft_path": dp if use_draft else "",
+        "draft_max": draft_max,
+        "draft_min": draft_min,
+        "draft_p_min": draft_p_min,
+        "ngram_size_n": ngram_size_n,
+        "ngram_size_m": ngram_size_m,
+        "batch_preset": bp,
+        "b_size": b_size,
+        "ub_size": ub_size,
+    }
+
+
+def auto_resolve_tiered_cache(req_mode: str, model_gb: float, kv_gb: float, free_vram_gb: float, num_gpus: int = 1) -> dict:
+    """Tu dong bat Tiered Cache khi vi pham 1 trong 2 moc GPU VRAM:
+    - Logic 2: Dung luong LLM vuot qua VRAM GPU -> auto bat 'oversize' hoac 'auto'.
+    - Logic 1: Context Window day tong (LLM + KV + du phong) vuot qua VRAM GPU -> auto bat 'max_ctx'.
+    Tra ve {mode, auto_triggered, trigger_reason, perf_warning}.
+    """
+    m = _norm_tiered_cache_mode(req_mode)
+    ng = max(1, int(num_gpus or 1))
+    vram = max(0.0, float(free_vram_gb or 0.0))
+    mgb = max(0.0, float(model_gb or 0.0))
+    kvg = max(0.0, float(kv_gb or 0.0))
+    overhead_gb = 0.5 * ng + 0.8
+    total_gb = mgb + kvg + overhead_gb
+
+    if vram > 0 and (mgb + overhead_gb) > vram:
+        chosen = m if m != "off" else ("oversize" if mgb > vram * 1.15 else "auto")
+        return {
+            "mode": chosen,
+            "auto_triggered": (m == "off"),
+            "trigger_reason": "llm_exceeds_vram",
+            "perf_warning": f"Vuot moc GPU VRAM ({mgb:.1f}G LLM > {vram:.1f}G VRAM) -> tu bat Tiered Cache ({chosen}); toc do tok/s co the giam so voi Full HBM2.",
+        }
+    if vram > 0 and total_gb > vram:
+        chosen = m if m != "off" else "max_ctx"
+        return {
+            "mode": chosen,
+            "auto_triggered": (m == "off"),
+            "trigger_reason": "ctx_exceeds_vram",
+            "perf_warning": f"Context Window vuot moc GPU VRAM (tong ~{total_gb:.1f}G > {vram:.1f}G VRAM) -> tu bat Tiered Cache ({chosen}); toc do tok/s co the giam do tran sang RAM.",
+        }
+    return {
+        "mode": m,
+        "auto_triggered": False,
+        "trigger_reason": "",
+        "perf_warning": "",
+    }
+
+
+def compute_tiered_cache_plan(mode: str, meta: dict, model_gb: float, kv_gb: float, free_vram_gb: float, num_gpus: int = 1, cpu_cores: int = 8) -> dict:
+    """Tu duy phan tang Kimi-K3 ap dung cho MOI model (ca MoE lan Dense):
+    - MoE: giu 100% Dense Trunk + Attention + KV tren HBM2, day routed experts lanh xuong RAM/NVMe + bat HBM2 LRU Expert Cache (--moe-cache-mib) + Xeon tinh cache-miss (--moe-cache-cpu-share).
+    - Dense: dung -fit on + -fitt + -lm auto de phan tang layer nong tren HBM2 va layer lanh tren RAM/NVMe khong OOM.
+    """
+    m = _norm_tiered_cache_mode(mode)
+    is_moe = bool((meta or {}).get("is_moe")) or int((meta or {}).get("expert_count", 0) or 0) > 1
+    if m == "off":
+        return {"enabled": False, "mode": "off", "is_moe": is_moe, "strategy": "", "cli_flags": [], "force_ngl": None, "force_mmap": False}
+
+    ng = max(1, int(num_gpus or 1))
+    layers = max(1, int((meta or {}).get("block_count", 40) or 40))
+    phys_t = max(2, min(14, int(cpu_cores or 8) // 2))
+    overhead_gb = 0.6 * ng + 1.0
+    hbm_for_weights = max(1.0, float(free_vram_gb or 0.0) - float(kv_gb or 0.0) - overhead_gb)
+    cli_flags = []
+
+    if is_moe:
+        # MoE: luon giu toan bo Attention + Shared Experts + KV Cache trong HBM2 (-ngl 999)
+        if m == "oversize":
+            cache_gb = max(1.0, min(24.0, (hbm_for_weights - max(1.5, model_gb * 0.12)) * 0.78))
+            cache_mib = max(1024, int(cache_gb * 1024))
+            cli_flags.extend(["--cpu-moe", "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.40", "-lm", "auto", "-t", str(phys_t)])
+            return {
+                "enabled": True, "mode": m, "is_moe": True,
+                "strategy": f"MoE Oversize (All routed experts -> RAM/NVMe + HBM2 LRU {cache_mib} MiB + CPU share 0.40)",
+                "cli_flags": cli_flags, "force_ngl": 999, "force_mmap": True,
+            }
+        if m == "max_ctx":
+            n_cpu = max(4, min(layers, int(round(layers * 0.45))))
+            gpu_used_est = model_gb * (1.0 - (n_cpu / layers) * 0.82)
+            cache_gb = max(1.0, min(12.0, (hbm_for_weights - gpu_used_est) * 0.70))
+            cache_mib = max(1024, int(cache_gb * 1024))
+            cli_flags.extend(["--n-cpu-moe", str(n_cpu), "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.30", "-lm", "auto", "-t", str(phys_t)])
+            return {
+                "enabled": True, "mode": m, "is_moe": True,
+                "strategy": f"MoE Max-Ctx ({n_cpu}/{layers} cold layers -> RAM + HBM2 LRU {cache_mib} MiB)",
+                "cli_flags": cli_flags, "force_ngl": 999, "force_mmap": True,
+            }
+        # mode == "auto"
+        if model_gb <= hbm_for_weights:
+            cli_flags.extend(["-lm", "auto"])
+            return {
+                "enabled": True, "mode": m, "is_moe": True,
+                "strategy": "MoE Auto (Full HBM2 — du VRAM, khong can offload)",
+                "cli_flags": cli_flags, "force_ngl": 999, "force_mmap": False,
+            }
+        overflow_ratio = min(0.95, max(0.10, (model_gb - hbm_for_weights) / max(0.5, model_gb)))
+        n_cpu = max(2, min(layers, int(math.ceil(layers * overflow_ratio * 1.15))))
+        gpu_used_est = model_gb * (1.0 - (n_cpu / layers) * 0.85)
+        cache_gb = max(1.0, min(16.0, max(1.0, hbm_for_weights - gpu_used_est) * 0.75))
+        cache_mib = max(1024, int(cache_gb * 1024))
+        cli_flags.extend(["--n-cpu-moe", str(n_cpu), "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.35", "-lm", "auto", "-t", str(phys_t)])
+        return {
+            "enabled": True, "mode": m, "is_moe": True,
+            "strategy": f"MoE Auto Tiered ({n_cpu}/{layers} cold layers -> RAM + HBM2 LRU {cache_mib} MiB)",
+            "cli_flags": cli_flags, "force_ngl": 999, "force_mmap": True,
+        }
+
+    # Dense Model: dung -fit on + -fitt + -lm auto de giu layer nong tren HBM2, layer lanh tren RAM/NVMe
+    margin_mib = 2048 if m == "max_ctx" else (1024 if m == "oversize" else 512)
+    fitt_str = ",".join([str(margin_mib)] * ng)
+    cli_flags.extend(["-fit", "on", "-fitt", fitt_str, "-lm", "auto", "-t", str(phys_t)])
+    force_ngl = None
+    if m == "oversize" and model_gb > hbm_for_weights:
+        fit_ratio = max(0.15, min(0.95, hbm_for_weights / max(0.5, model_gb)))
+        force_ngl = max(1, int(layers * fit_ratio))
+    elif m == "max_ctx" and model_gb > max(1.0, hbm_for_weights - 2.0 * ng):
+        fit_ratio = max(0.25, min(0.92, max(1.0, hbm_for_weights - 2.0 * ng) / max(0.5, model_gb)))
+        force_ngl = max(1, int(layers * fit_ratio))
+    return {
+        "enabled": True, "mode": m, "is_moe": False,
+        "strategy": f"Dense Tiered ({m}: HBM2 Fit margin {margin_mib}MiB/GPU + RAM/NVMe -lm auto)",
+        "cli_flags": cli_flags, "force_ngl": force_ngl, "force_mmap": (model_gb > hbm_for_weights) or (m in ("oversize", "max_ctx")),
+    }
 
 
 def _clamp_parallel_slots(val, default: int = DEFAULT_PARALLEL_SLOTS) -> int:
@@ -93,6 +383,7 @@ from mi50_shared import (
     load_download_schedules, add_download_schedule, update_download_schedule_action, start_download_scheduler_loop,
     load_hf_sources, add_hf_source, remove_hf_source, fetch_hf_source_repos, inspect_hf_repo_bundle,
     list_rules_and_skills, save_md_doc, delete_md_doc, upsert_model_rule_mapping, delete_model_rule_mapping, compile_active_rules_for_model,
+    load_harness2_lessons, save_harness2_lesson, clear_harness2_lessons, evaluate_probe_response, propose_rule_variants,
 )
 
 
@@ -171,7 +462,7 @@ def save_gpu_policy(gpu_mode: str) -> dict:
 DEFAULT_TEMP = 1.0
 DEFAULT_TOP_P = 0.95
 DEFAULT_TOP_K = 64
-DEFAULT_REASONING_EFFORT = "xhigh"
+DEFAULT_REASONING_EFFORT = "high"
 VALID_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 VALID_PCIE_BW_MODES = ("auto", "x16", "x8", "x4")
 _BIN_HELP_CACHE = {}
@@ -240,6 +531,11 @@ def load_default_model_cfg() -> dict:
                     "cache_reuse": int(d["cache_reuse"]) if "cache_reuse" in d and d["cache_reuse"] is not None else DEFAULT_CACHE_REUSE,
                     "flash_attn": bool(d["flash_attn"]) if "flash_attn" in d and d["flash_attn"] is not None else True,
                     "hbm_turbo_q2": bool(d["hbm_turbo_q2"]) if "hbm_turbo_q2" in d and d["hbm_turbo_q2"] is not None else True,
+                    "hip_graphs": bool(d["hip_graphs"]) if "hip_graphs" in d and d["hip_graphs"] is not None else True,
+                    "spec_mode": _norm_spec_mode(d.get("spec_mode"), default="auto"),
+                    "draft_path": str(d.get("draft_path", "") or "").strip(),
+                    "batch_preset": _norm_batch_preset(d.get("batch_preset", "auto")),
+                    "tiered_cache_mode": _norm_tiered_cache_mode(d.get("tiered_cache_mode", "off")),
                     "engine_mode": em,
                     "boot_delay_sec": bd,
                     "pcie_bw_mode": str(d.get("pcie_bw_mode", "auto") or "auto").strip().lower() if str(d.get("pcie_bw_mode", "auto") or "auto").strip().lower() in VALID_PCIE_BW_MODES else "auto",
@@ -247,7 +543,7 @@ def load_default_model_cfg() -> dict:
                 }
     except Exception:
         pass
-    return {"enabled": False, "model_path": "", "model_name": "", "ctx_size": 0, "kv_type": "", "ngl": 0, "port": LOCAL_LLAMA_PORT, "gpu_mode": gm, "split_mode": "layer", "parallel_slots": DEFAULT_PARALLEL_SLOTS, "cache_reuse": DEFAULT_CACHE_REUSE, "flash_attn": True, "hbm_turbo_q2": True, "engine_mode": "rocm_gfx906", "boot_delay_sec": 30, "pcie_bw_mode": "auto", "temperature": DEFAULT_TEMP, "top_p": DEFAULT_TOP_P, "top_k": DEFAULT_TOP_K, "reasoning_effort": DEFAULT_REASONING_EFFORT}
+    return {"enabled": False, "model_path": "", "model_name": "", "ctx_size": 0, "kv_type": "", "ngl": 0, "port": LOCAL_LLAMA_PORT, "gpu_mode": gm, "split_mode": "layer", "parallel_slots": DEFAULT_PARALLEL_SLOTS, "cache_reuse": DEFAULT_CACHE_REUSE, "flash_attn": True, "hbm_turbo_q2": True, "hip_graphs": True, "spec_mode": "auto", "draft_path": "", "batch_preset": "auto", "tiered_cache_mode": "off", "engine_mode": "rocm_gfx906", "boot_delay_sec": 30, "pcie_bw_mode": "auto", "temperature": DEFAULT_TEMP, "top_p": DEFAULT_TOP_P, "top_k": DEFAULT_TOP_K, "reasoning_effort": DEFAULT_REASONING_EFFORT}
 
 
 def save_default_model_cfg(cfg: dict) -> dict:
@@ -289,6 +585,11 @@ def save_default_model_cfg(cfg: dict) -> dict:
         "cache_reuse": cr,
         "flash_attn": bool(cfg["flash_attn"]) if cfg.get("flash_attn") is not None else True,
         "hbm_turbo_q2": bool(cfg["hbm_turbo_q2"]) if cfg.get("hbm_turbo_q2") is not None else True,
+        "hip_graphs": bool(cfg["hip_graphs"]) if cfg.get("hip_graphs") is not None else True,
+        "spec_mode": _norm_spec_mode(cfg.get("spec_mode"), default="auto"),
+        "draft_path": str(cfg.get("draft_path", "") or "").strip(),
+        "batch_preset": _norm_batch_preset(cfg.get("batch_preset", "auto")),
+        "tiered_cache_mode": _norm_tiered_cache_mode(cfg.get("tiered_cache_mode", "off")),
         "engine_mode": em,
         "boot_delay_sec": bd,
         "pcie_bw_mode": pbw,
@@ -638,8 +939,8 @@ def get_p2p_topology_info(force: bool = False) -> dict:
 
 
 def get_collection_companions() -> dict:
-    """Quet toan bo file dinh kem cho mode [Collections]: bang n-gram va mmproj."""
-    ngrams, mmprojs = [], []
+    """Quet toan bo file dinh kem cho mode [Collections]: bang n-gram, draft/dflash va mmproj."""
+    ngrams, mmprojs, drafts = [], [], []
     seen = set()
     for base in load_model_dirs():
         if not os.path.isdir(base):
@@ -659,10 +960,16 @@ def get_collection_companions() -> dict:
                 if "ngram" in fl and sz >= 1.0:
                     seen.add(full)
                     ngrams.append({"path": full, "name": fn, "size_gb": sz, "dir": r})
+                elif (fl.startswith(("dflash", "draft")) or "-draft-" in fl) and sz >= 0.05:
+                    seen.add(full)
+                    drafts.append({"path": full, "name": fn, "size_gb": sz, "dir": r, "kind": "dflash" if "dflash" in fl else "draft"})
                 elif fl.startswith("mmproj") and sz >= 0.05:
                     seen.add(full)
                     mmprojs.append({"path": full, "name": fn, "size_gb": sz, "dir": r})
-    return {"ngrams": ngrams, "mmprojs": mmprojs}
+                elif (0.15 <= sz <= 4.5) and ("ngram" not in fl) and ("mmproj" not in fl) and ("-00002-of-" not in fl):
+                    seen.add(full)
+                    drafts.append({"path": full, "name": fn, "size_gb": sz, "dir": r, "kind": "small_llm"})
+    return {"ngrams": ngrams, "drafts": drafts, "mmprojs": mmprojs}
 
 
 BENCHMARKS_JSON = os.path.join(HOME, ".mi50_model_benchmarks.json")
@@ -863,6 +1170,28 @@ def get_gpus():
                     pwr = val
             except Exception:
                 pass
+        mclk_mhz = 0
+        sclk_mhz = 0
+        dpm_level = ""
+        try:
+            dpm_p = os.path.join(dev, "power_dpm_force_performance_level")
+            if os.path.exists(dpm_p):
+                dpm_level = open(dpm_p).read().strip().lower()
+            for fn_clk, key_nm in (("pp_dpm_mclk", "mclk"), ("pp_dpm_sclk", "sclk")):
+                fp_clk = os.path.join(dev, fn_clk)
+                if os.path.exists(fp_clk):
+                    for ln_c in open(fp_clk).read().splitlines():
+                        if "*" in ln_c:
+                            m_hz = re.search(r"(\d+)\s*mhz", ln_c, re.I)
+                            if m_hz:
+                                if key_nm == "mclk":
+                                    mclk_mhz = int(m_hz.group(1))
+                                else:
+                                    sclk_mhz = int(m_hz.group(1))
+                            break
+        except Exception:
+            pass
+        clock_stuck = bool(dpm_level == "high" and 0 < mclk_mhz < 700)
         healthy = tot > 0 and (not driver or driver == "amdgpu")
         gpus.append({
             "index": len(gpus),
@@ -874,6 +1203,10 @@ def get_gpus():
             "free_mib": max(0, tot - use) if healthy else 0,
             "temp_c": temp,
             "power_w": pwr,
+            "mclk_mhz": mclk_mhz,
+            "sclk_mhz": sclk_mhz,
+            "dpm_level": dpm_level,
+            "clock_stuck": clock_stuck,
             "slot_speed": slot_spd,
             "slot_width": slot_wid,
             "bw_gbps": bw_gbps,
@@ -1008,12 +1341,13 @@ def read_gguf_meta(path: str) -> dict:
                 elif k.endswith(".loop.count") and vt in (4, 5, 10, 11):
                     fmt = {4: "<I", 5: "<i", 10: "<Q", 11: "<q"}[vt]
                     meta["loop_count"] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
-                elif suffix in ("block_count", "context_length", "head_count", "head_count_kv", "embedding_length", "key_length") and vt in (4, 5, 10, 11):
+                elif suffix in ("block_count", "context_length", "head_count", "head_count_kv", "embedding_length", "key_length", "expert_count", "expert_used_count") and vt in (4, 5, 10, 11):
                     fmt = {4: "<I", 5: "<i", 10: "<Q", 11: "<q"}[vt]
                     meta[suffix] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
                 else:
                     _skip_gguf_val(f, vt)
         meta["is_loop"] = str(meta.get("arch", "")).endswith("_loop") or int(meta.get("loop_count", 1) or 1) > 1
+        meta["is_moe"] = int(meta.get("expert_count", 0) or 0) > 1
         _GGUF_META_CACHE[key] = meta
         return meta
     except Exception:
@@ -1227,7 +1561,7 @@ def get_models(gpus=None, gpu_mode: str = ""):
             continue
         for r, _, fs in os.walk(base):
             for fn in sorted(fs):
-                if fn.lower().endswith(".gguf") and not fn.lower().startswith("mmproj") and "ngram" not in fn.lower():
+                if fn.lower().endswith(".gguf") and not fn.lower().startswith(("mmproj", "dflash", "draft")) and "ngram" not in fn.lower() and "-draft-" not in fn.lower():
                     if re.search(r"-000(?:0[2-9]|[1-9]\d)-of-\d{5}\.gguf$", fn, re.IGNORECASE):
                         continue
                     full = os.path.join(r, fn)
@@ -1244,10 +1578,13 @@ def get_models(gpus=None, gpu_mode: str = ""):
                                 part2_target = os.readlink(p2)
                             elif os.path.isfile(p2):
                                 part2_target = p2
+                        m_meta = read_gguf_meta(full)
                         entry = {
                             "path": full, "name": fn, "size_gb": round(get_model_size_gb(full), 2),
                             "is_collection": is_col, "split_total": int(m_sp.group(1)) if m_sp else 1,
                             "part2_ok": part2_ok, "part2_target": part2_target,
+                            "is_moe": bool(m_meta.get("is_moe", False)),
+                            "expert_count": int(m_meta.get("expert_count", 0) or 0),
                         }
                         if gpus is not None:
                             m_gpus, m_hip, m_eff = _resolve_gpu_selection(gpus, gm, model_path=full, use_total=True)
@@ -1284,6 +1621,11 @@ def get_llama_details(gpus=None) -> dict:
     active_cache_reuse = 0
     active_flash_attn = True
     active_hbm_turbo_q2 = False
+    active_hip_graphs = True
+    active_spec_mode = "off"
+    active_draft_path = ""
+    active_batch_preset = "auto"
+    active_tiered_cache = "off"
     active_temp = None
     active_top_p = None
     active_top_k = None
@@ -1311,6 +1653,9 @@ def get_llama_details(gpus=None) -> dict:
                         elif item.startswith(b"GPU_MAX_HW_QUEUES="):
                             if item.split(b"=", 1)[1].decode("utf-8", "replace").strip() in ("1", "2"):
                                 active_hbm_turbo_q2 = True
+                        elif item.startswith(b"GGML_CUDA_DISABLE_GRAPHS="):
+                            if item.split(b"=", 1)[1].decode("utf-8", "replace").strip() not in ("", "0", "false", "False"):
+                                active_hip_graphs = False
                 except Exception:
                     pass
             toks = (proc_args or proc).split()
@@ -1377,6 +1722,31 @@ def get_llama_details(gpus=None) -> dict:
                             active_reasoning = str(json.loads(ctk_j).get("reasoning_effort", "") or "")
                         except Exception:
                             pass
+                if "--cpu-moe" in toks or "-cmoe" in toks:
+                    active_tiered_cache = "oversize"
+                elif "--n-cpu-moe" in toks or "-ncmoe" in toks or "--moe-cache-mib" in toks or "-fit" in toks or "--fit" in toks:
+                    active_tiered_cache = "auto"
+                active_draft_path = _arg("--model-draft", "") or _arg("--spec-draft-model", "") or _arg("-md", "")
+                st_arg = (_arg("--spec-type", "") or "").strip().lower()
+                if st_arg:
+                    if "ngram-mod" in st_arg and ("draft" in st_arg or active_draft_path):
+                        active_spec_mode = "draft_ngram"
+                    elif "draft" in st_arg or active_draft_path:
+                        active_spec_mode = "draft"
+                    elif "ngram-mod" in st_arg:
+                        active_spec_mode = "ngram_mod"
+                    elif "ngram-simple" in st_arg:
+                        active_spec_mode = "ngram_simple"
+                elif active_draft_path:
+                    active_spec_mode = "draft"
+                b_arg = _arg("-b", "") or _arg("--batch-size", "")
+                ub_arg = _arg("-ub", "") or _arg("--ubatch-size", "")
+                if b_arg == "1024" and ub_arg == "256":
+                    active_batch_preset = "l2_fast"
+                elif b_arg == "4096" and ub_arg == "1024":
+                    active_batch_preset = "xl"
+                elif b_arg == "2048" and ub_arg == "512":
+                    active_batch_preset = "standard"
                 if active_ngl == 0 and "-ngl" in toks:
                     active_engine_mode = "cpu_only"
                 elif "llama.cpp-iacop" in (proc_args or ""):
@@ -1452,6 +1822,11 @@ def get_llama_details(gpus=None) -> dict:
             "cache_reuse": active_cache_reuse,
             "flash_attn": active_flash_attn,
             "hbm_turbo_q2": active_hbm_turbo_q2,
+            "hip_graphs": active_hip_graphs,
+            "spec_mode": active_spec_mode,
+            "draft_path": active_draft_path,
+            "batch_preset": active_batch_preset,
+            "tiered_cache_mode": active_tiered_cache,
             "temperature": active_temp,
             "top_p": active_top_p,
             "top_k": active_top_k,
@@ -1496,23 +1871,43 @@ def should_use_no_mmap(mp: str, is_cpu_only: bool, ngl: int, layers: int, est_vr
 
 
 def _set_hbm2_dpm_level(level: str = "high") -> bool:
-    """Dat muc xung HBM2 DPM ('high' luc chay model, 'auto' luc nghi) qua guardian/sysfs, giu tran <=190W."""
+    """Dat muc xung HBM2 DPM ('high' luc chay model, 'auto' luc nghi) qua sysfs NOPASSWD tee hoac guardian, giu tran <=190W."""
     target = "high" if str(level or "").strip().lower() == "high" else "auto"
+    dpm_files = sorted(glob.glob("/sys/class/drm/card*/device/power_dpm_force_performance_level"))
+    if dpm_files:
+        ok_cnt = 0
+        for fp in dpm_files:
+            try:
+                cur = open(fp, encoding="utf-8").read().strip().lower()
+                if cur == target:
+                    ok_cnt += 1
+                    continue
+            except Exception:
+                pass
+            try:
+                with open(fp, "w", encoding="utf-8") as f:
+                    f.write(target + "\n")
+                ok_cnt += 1
+                continue
+            except Exception:
+                pass
+            try:
+                r = subprocess.run(
+                    ["sudo", "-n", "/usr/bin/tee", fp],
+                    input=target + "\n", capture_output=True, text=True, timeout=5, check=False,
+                )
+                if r.returncode == 0:
+                    ok_cnt += 1
+            except Exception:
+                pass
+        if ok_cnt == len(dpm_files):
+            return True
     gmod = _load_guardian_mod()
     if gmod and hasattr(gmod, "set_mi50_dpm_profile"):
         try:
             res = gmod.set_mi50_dpm_profile(target)
             if res.get("cards") and all(c.get("ok") for c in res["cards"]):
                 return True
-        except Exception:
-            pass
-    if os.path.isfile(GUARDIAN_SCRIPT):
-        try:
-            r = subprocess.run(
-                ["sudo", "-n", "/usr/bin/python3", GUARDIAN_SCRIPT, "--dpm", target],
-                capture_output=True, text=True, timeout=8, check=False,
-            )
-            return r.returncode == 0
         except Exception:
             pass
     return False
@@ -1617,13 +2012,9 @@ def cleanup_conflicting_controllers(stop_llama: bool = False, port: int = 1234):
     if stop_llama:
         cmd += (
             f"; pkill -9 -x llama-server 2>/dev/null || true; "
-            f"sudo -n pkill -9 -x llama-server 2>/dev/null || true; "
             f"pkill -9 -x mi50-gateway 2>/dev/null || true; "
-            f"sudo -n pkill -9 -x mi50-gateway 2>/dev/null || true; "
             f"pkill -9 -x mi50-engine 2>/dev/null || true; "
-            f"sudo -n pkill -9 -x mi50-engine 2>/dev/null || true; "
             f"fuser -k -9 {int(port)}/tcp 2>/dev/null || true; "
-            f"sudo -n fuser -k -9 {int(port)}/tcp 2>/dev/null || true; "
             "for i in $(seq 1 16); do (pgrep -x llama-server >/dev/null || pgrep -x mi50-engine >/dev/null || pgrep -x mi50-gateway >/dev/null) || break; sleep 0.4; done"
         )
     subprocess.run(["bash", "-c", cmd], check=False)
@@ -1691,7 +2082,21 @@ def _handle_task_inner(task: dict, stream_cb=None):
 
             # Tu dong gan symlink file 00002-of-00002 (bang n-gram) cho model [Collections] / Qwen4-GSQ-RCO
             req_ngram = str(payload.get("ngram_path") or "").strip()
+            req_draft = str(payload.get("draft_path") or "").strip()
             req_mmproj = str(payload.get("mmproj_path") or "").strip()
+            if not req_mmproj and not payload.get("disable_mmproj"):
+                _mp_dir = os.path.dirname(mp)
+                if _mp_dir and os.path.isdir(_mp_dir):
+                    _mm_cands = sorted(
+                        os.path.join(_mp_dir, _fn)
+                        for _fn in os.listdir(_mp_dir)
+                        if _fn.lower().startswith("mmproj")
+                        and _fn.lower().endswith(".gguf")
+                        and os.path.isfile(os.path.join(_mp_dir, _fn))
+                        and os.path.getsize(os.path.join(_mp_dir, _fn)) >= 50 * 1024 * 1024
+                    )
+                    if _mm_cands:
+                        req_mmproj = _mm_cands[0]
             if re.search(r"-00001-of-00002\.gguf$", mp, re.IGNORECASE):
                 p2_path = re.sub(r"-00001-of-00002\.gguf$", "-00002-of-00002.gguf", mp, flags=re.IGNORECASE)
                 chosen_ngram = req_ngram if (req_ngram and os.path.isfile(req_ngram)) else ""
@@ -1904,6 +2309,11 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 env["GPU_MAX_HW_QUEUES"] = "2"
             else:
                 env.pop("GPU_MAX_HW_QUEUES", None)
+            want_hip_graphs = bool(payload["hip_graphs"]) if payload.get("hip_graphs") is not None else True
+            if want_hip_graphs or is_cpu_only:
+                env.pop("GGML_CUDA_DISABLE_GRAPHS", None)
+            else:
+                env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
             if hip_vis:
                 env["HIP_VISIBLE_DEVICES"] = hip_vis
                 env["ROCR_VISIBLE_DEVICES"] = hip_vis
@@ -1912,11 +2322,44 @@ def _handle_task_inner(task: dict, stream_cb=None):
             else:
                 env["NCCL_P2P_DISABLE"] = "0"
             sp = _parse_sampling_params(payload)
-            b_size, ub_size = ("1024", "256") if (eff_pcie_bw == "x4" or pcie_sync.get("active")) else (("1536", "384") if eff_pcie_bw == "x8" else ("2048", "512"))
-            dpm_high_ok = False if is_cpu_only else _set_hbm2_dpm_level("high")
-            use_no_mmap = should_use_no_mmap(mp, is_cpu_only, ngl, plan["layers"], plan["est_vram_gb"], free_vram_gb)
+            _avail_drafts = get_collection_companions().get("drafts", [])
+            _vram_headroom_gb = max(0.0, float(free_vram_gb) - float(plan.get("est_vram_gb", 0.0)))
+            msv2 = resolve_maxspeed_v2_flags(
+                spec_mode=payload.get("spec_mode") if payload.get("spec_mode") is not None else "auto",
+                draft_path=req_draft,
+                batch_preset=payload.get("batch_preset", "auto"),
+                eff_pcie_bw=eff_pcie_bw,
+                pcie_sync_active=bool(pcie_sync.get("active")),
+                is_cpu_only=is_cpu_only,
+                hip_graphs=want_hip_graphs,
+                model_path=mp,
+                available_drafts=_avail_drafts,
+                vram_headroom_gb=_vram_headroom_gb,
+            )
+            b_size, ub_size = msv2["b_size"], msv2["ub_size"]
+            # Safe Stable Profile: giu DPM=auto nguyen ban cua driver amdgpu (tranh xung dot SMU Vega 20)
+            if not is_cpu_only:
+                _set_hbm2_dpm_level("auto")
+            dpm_high_ok = False
+            tiered_req = _norm_tiered_cache_mode(payload.get("tiered_cache_mode", "off"))
+            tiered_auto = {"mode": "off", "auto_triggered": False, "trigger_reason": "", "perf_warning": ""}
+            if not is_cpu_only:
+                tiered_auto = auto_resolve_tiered_cache(tiered_req, plan["model_gb"], plan["kv_gb"], free_vram_gb, num_gpus=num_gpus)
+            sys_c_now = get_system_compute_info()
+            tiered_plan = compute_tiered_cache_plan(
+                "off" if is_cpu_only else tiered_auto["mode"],
+                read_gguf_meta(mp),
+                plan["model_gb"],
+                plan["kv_gb"],
+                free_vram_gb,
+                num_gpus=num_gpus,
+                cpu_cores=sys_c_now.get("cpu_cores") or 8,
+            )
+            if tiered_plan["enabled"] and tiered_plan["force_ngl"] is not None:
+                ngl = tiered_plan["force_ngl"]
+            use_no_mmap = False if tiered_plan["force_mmap"] else should_use_no_mmap(mp, is_cpu_only, ngl, plan["layers"], plan["est_vram_gb"], free_vram_gb)
 
-            def _build_cmd(c_split, c_kv, c_ctx, c_ngl, use_fa=True):
+            def _build_cmd(c_split, c_kv, c_ctx, c_ngl, use_fa=True, use_mmproj=True, use_spec=True, spec_override=None):
                 eff_kv = c_kv if use_fa else "f16"
                 b_use, ub_use = ("512", "256") if is_cpu_only else (b_size, ub_size)
                 cmd_list = [
@@ -1927,10 +2370,21 @@ def _handle_task_inner(task: dict, stream_cb=None):
                     "--top-p", f"{sp['top_p']:.2f}",
                     "--top-k", str(sp["top_k"]),
                 ]
-                if use_no_mmap and c_ngl >= plan["layers"]:
+                if use_no_mmap and c_ngl >= plan["layers"] and _bin_supports_flag(engine_bin, "--no-mmap", env):
                     cmd_list.append("--no-mmap")
                 if is_cpu_only and cpu_threads > 0:
                     cmd_list.extend(["-t", str(cpu_threads)])
+                elif tiered_plan["enabled"]:
+                    t_flags = tiered_plan["cli_flags"]
+                    i_tf = 0
+                    while i_tf < len(t_flags):
+                        flg = t_flags[i_tf]
+                        has_val = (i_tf + 1 < len(t_flags)) and (not str(t_flags[i_tf + 1]).startswith("-"))
+                        if flg in ("-t",) or _bin_supports_flag(engine_bin, flg, env):
+                            cmd_list.append(flg)
+                            if has_val:
+                                cmd_list.append(str(t_flags[i_tf + 1]))
+                        i_tf += 2 if has_val else 1
                 cmd_list.extend(["-fa", "on" if use_fa else "off"])
                 if cache_reuse > 0:
                     cmd_list.extend(["--cache-reuse", str(cache_reuse)])
@@ -1940,13 +2394,54 @@ def _handle_task_inner(task: dict, stream_cb=None):
                     cmd_list.extend(["--chat-template-kwargs", json.dumps({"reasoning_effort": sp["reasoning_effort"]})])
                 if not is_cpu_only:
                     cmd_list.extend(get_split_args(sel_gpus or gpus, c_split, split_mode=split_mode))
-                if req_mmproj and os.path.isfile(req_mmproj):
+                if use_spec and msv2["spec_mode"] != "off":
+                    eff_use_draft = (spec_override is None) and msv2["use_draft"] and bool(msv2["draft_path"])
+                    eff_spec_arg = "ngram-mod" if spec_override == "ngram_mod" else msv2["spec_type_arg"]
+                    if eff_use_draft and _bin_supports_flag(engine_bin, "--model-draft", env):
+                        cmd_list.extend(["--model-draft", msv2["draft_path"]])
+                        if not is_cpu_only and _bin_supports_flag(engine_bin, "-ngld", env):
+                            cmd_list.extend(["-ngld", "99"])
+                        if _bin_supports_flag(engine_bin, "--spec-draft-n-max", env):
+                            cmd_list.extend(["--spec-draft-n-max", str(msv2.get("draft_max", 16))])
+                        if _bin_supports_flag(engine_bin, "--spec-draft-n-min", env):
+                            cmd_list.extend(["--spec-draft-n-min", str(msv2.get("draft_min", 1))])
+                        if msv2.get("draft_p_min") and _bin_supports_flag(engine_bin, "--spec-draft-p-min", env):
+                            cmd_list.extend(["--spec-draft-p-min", str(msv2["draft_p_min"])])
+                    if eff_spec_arg and _bin_supports_flag(engine_bin, "--spec-type", env):
+                        cmd_list.extend(["--spec-type", eff_spec_arg])
+                    if "ngram-mod" in (eff_spec_arg or ""):
+                        if _bin_supports_flag(engine_bin, "--spec-ngram-mod-n-max", env):
+                            cmd_list.extend(["--spec-ngram-mod-n-max", str(msv2.get("ngram_size_m") or 48)])
+                        if _bin_supports_flag(engine_bin, "--spec-ngram-mod-n-min", env):
+                            cmd_list.extend(["--spec-ngram-mod-n-min", "2"])
+                        if _bin_supports_flag(engine_bin, "--spec-ngram-mod-n-match", env):
+                            cmd_list.extend(["--spec-ngram-mod-n-match", "24"])
+                    elif "ngram-simple" in (eff_spec_arg or ""):
+                        if _bin_supports_flag(engine_bin, "--spec-ngram-simple-size-n", env):
+                            cmd_list.extend(["--spec-ngram-simple-size-n", str(msv2.get("ngram_size_n") or 12)])
+                        if _bin_supports_flag(engine_bin, "--spec-ngram-simple-size-m", env):
+                            cmd_list.extend(["--spec-ngram-simple-size-m", str(msv2.get("ngram_size_m") or 48)])
+                if use_mmproj and req_mmproj and os.path.isfile(req_mmproj):
                     cmd_list.extend(["--mmproj", req_mmproj])
+                    if _bin_supports_flag(engine_bin, "--image-max-tokens", env):
+                        cmd_list.extend(["--image-max-tokens", "4096"])
                 cmd_list.extend(["--host", "0.0.0.0", "--port", str(port)])
                 return cmd_list
 
             state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa), env, port, wait_s=11.0)
             retry_note = ""
+            if state == "crashed" and msv2["use_draft"] and any(k in (crash_log or "").lower() for k in ("spec", "draft", "ngram", "incompatible", "vocab", "invalid argument")):
+                cleanup_conflicting_controllers(stop_llama=True, port=port)
+                state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa, spec_override="ngram_mod"), env, port, wait_s=11.0)
+                retry_note = " | Tu ha Speculative ve ngram-mod (0 VRAM) do Draft khong tuong thich"
+            if state == "crashed" and msv2["spec_mode"] != "off" and any(k in (crash_log or "").lower() for k in ("spec", "draft", "ngram", "incompatible", "invalid argument")):
+                cleanup_conflicting_controllers(stop_llama=True, port=port)
+                state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa, use_spec=False), env, port, wait_s=11.0)
+                retry_note = f" | Tu bo qua Speculative ({msv2['spec_mode']}) do model/engine chua tuong thich"
+            if state == "crashed" and req_mmproj and ("unknown projector type" in (crash_log or "").lower() or "failed to load multimodal model" in (crash_log or "").lower()):
+                cleanup_conflicting_controllers(stop_llama=True, port=port)
+                state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa, use_mmproj=False), env, port, wait_s=11.0)
+                retry_note = " | Tu bo qua mmproj (ban llama.cpp hien tai chua ho tro projector vision nay - hay nang cap Upstream)"
             if state == "crashed" and "couldn't bind http server socket" in (crash_log or "").lower():
                 cleanup_conflicting_controllers(stop_llama=True, port=port)
                 _wait_port_free(port, timeout_s=15.0)
@@ -2011,8 +2506,22 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 opt_notes.append("HBM2 DPM=high (<=190W)")
             if want_turbo_q2 and not is_cpu_only:
                 opt_notes.append("HBM2 Turbo Queue=2")
-            if use_no_mmap and ngl >= plan["layers"]:
+            if want_hip_graphs and not is_cpu_only:
+                opt_notes.append("HIP Graphs ON")
+            elif not is_cpu_only:
+                opt_notes.append("HIP Graphs OFF")
+            opt_notes.append(f"Batch {b_size}/{ub_size}")
+            if tiered_plan["enabled"]:
+                opt_notes.append(tiered_plan["strategy"])
+                if tiered_auto.get("perf_warning"):
+                    opt_notes.append(f"[CANH BAO HIEU NANG] {tiered_auto['perf_warning']}")
+            if use_no_mmap and ngl >= plan["layers"] and _bin_supports_flag(engine_bin, "--no-mmap", env):
                 opt_notes.append("no-mmap")
+            if msv2["spec_mode"] != "off":
+                dr_lb = f" ({os.path.basename(msv2['draft_path'])})" if msv2["draft_path"] else ""
+                opt_notes.append(f"Spec: {msv2['spec_type_arg'] or msv2['spec_mode']}{dr_lb}")
+            if req_mmproj and os.path.isfile(req_mmproj):
+                opt_notes.append(f"Vision ({os.path.basename(req_mmproj)})")
             opt_tag = f" | {' + '.join(opt_notes)}" if opt_notes else ""
             return {"ok": True, "message": f"[{engine_label}] {verb} {os.path.basename(mp)} len {gpu_tag} ({num_gpus}x MI50, du kien dung {plan['est_vram_gb']:.1f}/{free_vram_gb:.1f} GB VRAM | KV {plan['kv_gb']:.1f} GB | split {split_str}) | -ngl {ngl} -c {ctx} -ctk {kv}{opt_tag}{sync_note}{retry_note}"}
 
@@ -2074,6 +2583,11 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 "cache_reuse": payload.get("cache_reuse", DEFAULT_CACHE_REUSE),
                 "flash_attn": payload.get("flash_attn", True),
                 "hbm_turbo_q2": payload.get("hbm_turbo_q2", True),
+                "hip_graphs": payload.get("hip_graphs", True),
+                "spec_mode": _norm_spec_mode(payload.get("spec_mode", "off")),
+                "draft_path": str(payload.get("draft_path", "") or "").strip(),
+                "batch_preset": _norm_batch_preset(payload.get("batch_preset", "auto")),
+                "tiered_cache_mode": _norm_tiered_cache_mode(payload.get("tiered_cache_mode", "off")),
                 "engine_mode": eng_m,
                 "boot_delay_sec": delay_s,
             })
@@ -2241,6 +2755,112 @@ def _handle_task_inner(task: dict, stream_cb=None):
             except Exception as e:
                 return {"ok": False, "message": str(e)}
 
+        if cmd == "rules_harness2_ab_run":
+            from concurrent.futures import ThreadPoolExecutor
+            task_prompt = str(payload.get("task_prompt", "") or "").strip()
+            if not task_prompt:
+                return {"ok": False, "message": "Hay nhap Bai toan thu nghiem (Task Prompt) truoc khi chay A/B Test!"}
+            model_key = str(payload.get("model", "*") or "*").strip() or "*"
+            base_rule_name = str(payload.get("base_rule", "") or "").strip()
+            exp_kws = [x.strip() for x in str(payload.get("expected_keywords", "") or "").split(",") if x.strip()]
+            forb_kws = [x.strip() for x in str(payload.get("forbidden_keywords", "") or "").split(",") if x.strip()]
+            req_code = bool(payload.get("require_code_block", False))
+            max_tok = max(128, min(1024, int(payload.get("max_tokens", 512) or 512)))
+
+            st_ll, cur_m = get_llama_info()
+            if st_ll != "ready":
+                return {"ok": False, "message": f"Server MI50 chua san sang (trang thai: {st_ll}). Hay Start 1 model truoc khi chay A/B Test!"}
+
+            rs_now = list_rules_and_skills(active_model=cur_m)
+            base_txt = ""
+            if base_rule_name:
+                doc = next((x for x in rs_now.get("rules", []) if x.get("name") == base_rule_name), None)
+                if doc:
+                    base_txt = doc.get("content", "")
+            variants = propose_rule_variants(base_txt, task_prompt, lessons=rs_now.get("lessons", []), require_code_block=req_code)
+
+            def _probe_one(v):
+                t0 = time.time()
+                body = json.dumps({
+                    "model": cur_m or "local-model",
+                    "messages": [
+                        {"role": "system", "content": v["rule_text"]},
+                        {"role": "user", "content": task_prompt},
+                    ],
+                    "max_tokens": max_tok,
+                    "temperature": 0.4,
+                    "stream": False,
+                }).encode("utf-8")
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:{LOCAL_LLAMA_PORT}/v1/chat/completions", data=body, headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=180) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                    ans = ""
+                    ch = (d.get("choices") or [{}])[0].get("message") or {}
+                    ans = str(ch.get("content") or "")
+                    tm = d.get("timings") or {}
+                    tps = round(float(tm.get("predicted_per_second", 0.0) or 0.0), 1)
+                    ev = evaluate_probe_response(ans, exp_kws, forb_kws, require_code_block=req_code)
+                    return {
+                        "id": v["id"], "label": v["label"], "score": ev["score"], "passed": ev["passed"],
+                        "breakdown": ev["breakdown"], "gen_tps": tps, "sec": round(time.time() - t0, 1),
+                        "answer_preview": ans[:420], "rule_text": v["rule_text"], "lesson_hint": v["lesson_hint"],
+                    }
+                except Exception as e:
+                    return {
+                        "id": v["id"], "label": v["label"], "score": 0, "passed": False,
+                        "breakdown": f"Loi probe: {e}", "gen_tps": 0.0, "sec": round(time.time() - t0, 1),
+                        "answer_preview": "", "rule_text": v["rule_text"], "lesson_hint": v["lesson_hint"],
+                    }
+
+            workers = max(1, min(3, _ACTIVE_PARALLEL_SLOTS))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                probe_res = list(ex.map(_probe_one, variants))
+            base_score = probe_res[0]["score"] if probe_res else 0
+            winner = max(probe_res, key=lambda x: (x["score"], x["gen_tps"]))
+            delta = int(winner["score"] - base_score)
+            return {
+                "ok": True,
+                "active_model": cur_m,
+                "target_model": model_key,
+                "parallel_workers": workers,
+                "results": probe_res,
+                "winner": winner,
+                "score_delta": delta,
+                "message": f"Hoan tat Probe 3 bien the ({workers} luong song song): Thang = {winner['label']} ({winner['score']}/100, {delta:+d}d so voi A).",
+            }
+
+        if cmd == "rules_harness2_apply_winner":
+            try:
+                model_key = str(payload.get("model", "*") or "*").strip() or "*"
+                rule_name = str(payload.get("rule_name", "harness2_evolved.md") or "harness2_evolved.md").strip()
+                rule_text = str(payload.get("rule_text", "") or "").strip()
+                win_label = str(payload.get("winning_variant", "Composed") or "Composed").strip()
+                delta = int(payload.get("score_delta", 0) or 0)
+                lesson_txt = str(payload.get("lesson", "") or "").strip()
+                if not rule_text:
+                    return {"ok": False, "message": "Khong co noi dung Rule thang cuoc de luu!"}
+                sv = save_md_doc("rule", rule_name, rule_text)
+                cur_map = next((r for r in list_rules_and_skills().get("model_map", []) if r.get("model") == model_key), None)
+                keep_skills = (cur_map.get("skills") or []) if cur_map else []
+                upsert_model_rule_mapping(model_key, True, sv["name"], keep_skills)
+                if lesson_txt:
+                    save_harness2_lesson(model_key, win_label, delta, lesson_txt)
+                _, cur_m = get_llama_info()
+                compile_active_rules_for_model(cur_m)
+                return {"ok": True, "rule_name": sv["name"], "message": f"Da luu & ap dung '{sv['name']}' cho '{model_key}' + ghi bai hoc vao HARNESS2_LESSONS.md!"}
+            except Exception as e:
+                return {"ok": False, "message": str(e)}
+
+        if cmd == "rules_harness2_clear_lessons":
+            try:
+                r_cl = clear_harness2_lessons()
+                _, cur_m = get_llama_info()
+                compile_active_rules_for_model(cur_m)
+                return r_cl
+            except Exception as e:
+                return {"ok": False, "message": str(e)}
+
         if cmd == "hf_bundle_download":
             confirm_txt = str(payload.get("confirm", "") or "").strip()
             if confirm_txt.lower() != "yes":
@@ -2393,7 +3013,7 @@ def main():
                 else:
                     result = handle_task(t)
                     out_payload = {"task_id": t["id"], "result": result}
-                    if not is_inferring() and t.get("payload", {}).get("type") in ("start_model", "stop_model", "download_model", "download_schedule_action", "hf_source_add", "hf_source_remove", "hf_bundle_download", "rules_save_doc", "rules_delete_doc", "rules_map_save", "rules_map_delete", "set_gpu_mode", "set_default_model", "clear_default_model", "record_benchmark", "clear_benchmarks"):
+                    if not is_inferring() and t.get("payload", {}).get("type") in ("start_model", "stop_model", "download_model", "download_schedule_action", "hf_source_add", "hf_source_remove", "hf_bundle_download", "rules_save_doc", "rules_delete_doc", "rules_map_save", "rules_map_delete", "rules_harness2_apply_winner", "rules_harness2_clear_lessons", "set_gpu_mode", "set_default_model", "clear_default_model", "record_benchmark", "clear_benchmarks"):
                         out_payload["telemetry"] = collect_telemetry(include_models=True)
                         last_hb = time.time()
                     api_post(f"{HUB_URL}/api/agent/result", out_payload, token=token)

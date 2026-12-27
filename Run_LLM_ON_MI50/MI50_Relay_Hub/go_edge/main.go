@@ -402,12 +402,12 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 	fp := computeChatFingerprint(ownerKey, modelName, payload)
 	reqJobID := strings.TrimSpace(r.Header.Get("X-MI50-Job-Id"))
 	job, reused := ramStore.FindOrCreate(reqJobID, fp, modelName, func(upCtx context.Context, j *ramStreamJob) {
-		runLlamaToRamProducer(upCtx, llamaBase, outBody, j)
+		runLlamaToRamProducer(upCtx, llamaBase, outBody, ramStore, j)
 	})
 	if reused {
 		log.Printf("[RAM-BUF] Harness/Client RAM sync HIT job=%s (%s, model=%s)", job.id, edgeClientIP(r), modelName)
 	}
-	streamRamJobToClient(r.Context(), mw, mw, job, reused, 1500*time.Millisecond, ramStore.orphanGr)
+	streamRamJobToClient(r.Context(), mw, mw, ramStore, job, reused, 1500*time.Millisecond, ramStore.orphanGr)
 }
 
 func newPyReverseProxy(pyURL *url.URL) *httputil.ReverseProxy {

@@ -38,6 +38,8 @@ type ramStreamJob struct {
 	httpStatus     int
 	httpContentTyp string
 	httpErrBody    []byte
+	hasDoneMarker  bool
+	delivered      bool
 	done           bool
 	errMsg         string
 	readers        int
@@ -79,10 +81,15 @@ func (j *ramStreamJob) appendChunk(ln []byte) {
 	}
 	cp := make([]byte, len(ln))
 	copy(cp, ln)
+	trimmed := bytes.TrimSpace(cp)
+	isDoneLine := bytes.Equal(trimmed, []byte("data: [DONE]")) || bytes.Equal(trimmed, []byte("data:[DONE]"))
 	j.mu.Lock()
 	if j.totalBytes+len(cp) <= ramMaxBytesPerJob {
 		j.chunks = append(j.chunks, cp)
 		j.totalBytes += len(cp)
+	}
+	if isDoneLine {
+		j.hasDoneMarker = true
 	}
 	j.lastActivity = time.Now()
 	j.cond.Broadcast()
@@ -222,16 +229,37 @@ func (s *ramStreamStore) pruneLocked(now time.Time) {
 	}
 }
 
+func (s *ramStreamStore) evictFingerprint(j *ramStreamJob) {
+	if s == nil || j == nil || j.fingerprint == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.byFP[j.fingerprint] == j {
+		delete(s.byFP, j.fingerprint)
+	}
+	s.mu.Unlock()
+}
+
+func (s *ramStreamStore) markDelivered(j *ramStreamJob) {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	j.delivered = true
+	j.mu.Unlock()
+	s.evictFingerprint(j)
+}
+
 func (s *ramStreamStore) FindOrCreate(reqJobID, fp, model string, startFn func(ctx context.Context, j *ramStreamJob)) (*ramStreamJob, bool) {
 	now := time.Now()
 	s.mu.Lock()
 	s.pruneLocked(now)
 
-	// 1) Explicit X-MI50-Job-Id match
+	// 1) Explicit X-MI50-Job-Id match (only healthy active or complete [DONE] jobs)
 	if reqJobID != "" {
 		if j := s.byID[reqJobID]; j != nil {
 			j.mu.Lock()
-			usable := (j.errMsg == "" && (j.httpStatus == 0 || j.httpStatus < 400))
+			usable := (j.errMsg == "" && (j.httpStatus == 0 || j.httpStatus < 400) && (!j.done || j.hasDoneMarker))
 			j.mu.Unlock()
 			if usable {
 				s.mu.Unlock()
@@ -241,18 +269,25 @@ func (s *ramStreamStore) FindOrCreate(reqJobID, fp, model string, startFn func(c
 		}
 	}
 
-	// 2) Automatic fingerprint match for Harness retry after network/502 drop
+	// 2) Automatic fingerprint match ONLY for Harness/Client retry after mid-stream disconnect:
+	//    - Never reuse errored/truncated/empty jobs (must have !done OR hasDoneMarker).
+	//    - Never replay an already-delivered normal chat so repeat messages/tests always generate fresh!
 	if fp != "" {
 		if j := s.byFP[fp]; j != nil {
 			j.mu.Lock()
-			usable := (j.errMsg == "" && (j.httpStatus == 0 || j.httpStatus < 400) && now.Sub(j.lastActivity) <= ramJobTTL)
-			hasProgress := (!j.done || len(j.chunks) > 0)
+			usable := (j.errMsg == "" &&
+				(j.httpStatus == 0 || j.httpStatus < 400) &&
+				!j.delivered &&
+				(!j.done || j.hasDoneMarker) &&
+				now.Sub(j.lastActivity) <= ramJobTTL)
 			j.mu.Unlock()
-			if usable && hasProgress {
+			if usable {
 				s.mu.Unlock()
 				atomic.AddInt64(&s.syncHits, 1)
 				return j, true
 			}
+			// Stale / broken / delivered entry -> drop from fingerprint index immediately
+			delete(s.byFP, fp)
 		}
 	}
 
@@ -315,7 +350,7 @@ func doLlamaChatPostCtx(ctx context.Context, llamaBase string, outBody []byte) (
 }
 
 // runLlamaToRamProducer drains llama-server at 100% GPU speed into RAM with zero network backpressure.
-func runLlamaToRamProducer(ctx context.Context, llamaBase string, outBody []byte, j *ramStreamJob) {
+func runLlamaToRamProducer(ctx context.Context, llamaBase string, outBody []byte, store *ramStreamStore, j *ramStreamJob) {
 	defer func() {
 		if j.cancelUpstream != nil {
 			j.cancelUpstream()
@@ -326,6 +361,7 @@ func runLlamaToRamProducer(ctx context.Context, llamaBase string, outBody []byte
 		log.Printf("[RAM-BUF] job=%s llama dial/post error (body=%dB): %v", j.id, len(outBody), err)
 		j.setUpstreamHeaders(http.StatusServiceUnavailable, "application/json; charset=utf-8", nil)
 		j.finish("Model AI (llama-server :1234) chua khoi dong hoac dang nap model. Hay vao Web chon Model -> Khoi dong!")
+		store.evictFingerprint(j)
 		return
 	}
 	defer resp.Body.Close()
@@ -339,6 +375,7 @@ func runLlamaToRamProducer(ctx context.Context, llamaBase string, outBody []byte
 			msg = fmt.Sprintf("llama-server HTTP %d", resp.StatusCode)
 		}
 		j.finish(msg)
+		store.evictFingerprint(j)
 		return
 	}
 
@@ -350,8 +387,22 @@ func runLlamaToRamProducer(ctx context.Context, llamaBase string, outBody []byte
 			j.appendChunk(ln)
 		}
 		if rErr != nil {
-			if rErr != io.EOF && ctx.Err() == nil {
-				log.Printf("[RAM-BUF] job=%s upstream read ended: %v", j.id, rErr)
+			j.mu.Lock()
+			gotDone := j.hasDoneMarker
+			j.mu.Unlock()
+			if rErr != io.EOF {
+				if ctx.Err() == nil {
+					log.Printf("[RAM-BUF] job=%s upstream read error (evicting): %v", j.id, rErr)
+				}
+				j.finish("Ket noi llama-server bi ngat giua chung: " + rErr.Error())
+				store.evictFingerprint(j)
+				return
+			}
+			if !gotDone {
+				log.Printf("[RAM-BUF] job=%s upstream EOF without [DONE] (evicting)", j.id)
+				j.finish("llama-server dong ket noi truoc khi hoan tat [DONE]")
+				store.evictFingerprint(j)
+				return
 			}
 			j.finish("")
 			return
@@ -360,7 +411,7 @@ func runLlamaToRamProducer(ctx context.Context, llamaBase string, outBody []byte
 }
 
 // streamRamJobToClient streams buffered RAM chunks first, then follows live tokens with 3s/15s anti-524 keepalive.
-func streamRamJobToClient(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, j *ramStreamJob, reused bool, earlyWait time.Duration, orphanGrace time.Duration) {
+func streamRamJobToClient(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, store *ramStreamStore, j *ramStreamJob, reused bool, earlyWait time.Duration, orphanGrace time.Duration) {
 	j.addReader()
 	defer j.removeReader(orphanGrace)
 
@@ -500,6 +551,8 @@ func streamRamJobToClient(ctx context.Context, w http.ResponseWriter, flusher ht
 				errChunk, _ := json.Marshal(map[string]any{"error": map[string]any{"message": upErr, "type": "upstream_error"}})
 				_, _ = w.Write(append(append([]byte("data: "), errChunk...), []byte("\n\ndata: [DONE]\n\n")...))
 				flusher.Flush()
+			} else {
+				store.markDelivered(j)
 			}
 			return
 		}

@@ -42,14 +42,14 @@ func TestRamStreamBufferDisconnectAndResumeSync(t *testing.T) {
 	rec1 := httptest.NewRecorder()
 	done1 := make(chan struct{})
 	go func() {
-		streamRamJobToClient(ctx1, rec1, rec1, job1, false, 200*time.Millisecond, store.orphanGr)
+		streamRamJobToClient(ctx1, rec1, rec1, store, job1, false, 200*time.Millisecond, store.orphanGr)
 		close(done1)
 	}()
 	time.Sleep(80 * time.Millisecond)
 	cancel1()
 	<-done1
 
-	// Producer finishes writing Part2 into RAM while no client is connected
+	// Producer finishes writing Part2 + [DONE] into RAM while no client is connected
 	close(producerContinue)
 	time.Sleep(80 * time.Millisecond)
 
@@ -62,7 +62,7 @@ func TestRamStreamBufferDisconnectAndResumeSync(t *testing.T) {
 	}
 
 	rec2 := httptest.NewRecorder()
-	streamRamJobToClient(context.Background(), rec2, rec2, job2, true, 200*time.Millisecond, store.orphanGr)
+	streamRamJobToClient(context.Background(), rec2, rec2, store, job2, true, 200*time.Millisecond, store.orphanGr)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", rec2.Code)
 	}
@@ -73,9 +73,16 @@ func TestRamStreamBufferDisconnectAndResumeSync(t *testing.T) {
 	if !strings.Contains(body2, "Part1 ") || !strings.Contains(body2, "Part2") || !strings.Contains(body2, "[DONE]") {
 		t.Fatalf("expected complete RAM replay of Part1 + Part2 + [DONE], got:\n%s", body2)
 	}
-	stats := store.Stats()
-	if stats["ram_sync_hits"].(int64) < 1 {
-		t.Fatalf("expected ram_sync_hits >= 1, got %v", stats["ram_sync_hits"])
+
+	// Client 3 (normal repeat chat AFTER Client 2 already received full [DONE]) MUST generate fresh!
+	_, reused3 := store.FindOrCreate("", fp, "Qwen4", func(ctx context.Context, j *ramStreamJob) {
+		j.setUpstreamHeaders(http.StatusOK, "text/event-stream", nil)
+		j.appendChunk([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Fresh\"}}]}\n\n"))
+		j.appendChunk([]byte("data: [DONE]\n\n"))
+		j.finish("")
+	})
+	if reused3 {
+		t.Fatalf("already-delivered job must NOT be replayed on subsequent normal chat!")
 	}
 }
 
@@ -87,13 +94,13 @@ func TestRamStreamFastErrorNotCached(t *testing.T) {
 	job, _ := store.FindOrCreate("", fp, "Muse", func(ctx context.Context, j *ramStreamJob) {
 		j.setUpstreamHeaders(http.StatusBadRequest, "application/json", []byte(`{"error":"unsupported reasoning_effort"}`))
 		j.finish("unsupported reasoning_effort")
+		store.evictFingerprint(j)
 	})
 	rec := httptest.NewRecorder()
-	streamRamJobToClient(context.Background(), rec, rec, job, false, 300*time.Millisecond, 5*time.Second)
+	streamRamJobToClient(context.Background(), rec, rec, store, job, false, 300*time.Millisecond, 5*time.Second)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected real HTTP 400 passthrough, got %d", rec.Code)
 	}
-	// Retry after error must NOT reuse the failed job
 	_, reused := store.FindOrCreate("", fp, "Muse", func(ctx context.Context, j *ramStreamJob) {
 		j.setUpstreamHeaders(http.StatusOK, "text/event-stream", nil)
 		j.appendChunk([]byte("data: [DONE]\n\n"))
@@ -101,5 +108,46 @@ func TestRamStreamFastErrorNotCached(t *testing.T) {
 	})
 	if reused {
 		t.Fatalf("failed job must NOT be reused on retry")
+	}
+}
+
+func TestRamStreamUnexpectedEOFNeverCached(t *testing.T) {
+	// Simulate llama-server closing connection unexpectedly without [DONE] (e.g. model restart)
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Close abruptly without data: [DONE]
+	}))
+	defer badSrv.Close()
+
+	store := newRamStreamStore()
+	fp := computeChatFingerprint("key-1", "local", map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "xin chao"}},
+	})
+
+	job1, _ := store.FindOrCreate("", fp, "local", func(upCtx context.Context, j *ramStreamJob) {
+		runLlamaToRamProducer(upCtx, badSrv.URL, []byte(`{"stream":true}`), store, j)
+	})
+	rec1 := httptest.NewRecorder()
+	streamRamJobToClient(context.Background(), rec1, rec1, store, job1, false, 200*time.Millisecond, 5*time.Second)
+
+	// Retry with same prompt MUST NOT hit the dead truncated job!
+	job2, reused2 := store.FindOrCreate("", fp, "local", func(upCtx context.Context, j *ramStreamJob) {
+		j.setUpstreamHeaders(http.StatusOK, "text/event-stream", nil)
+		j.appendChunk([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n"))
+		j.appendChunk([]byte("data: [DONE]\n\n"))
+		j.finish("")
+	})
+	if reused2 || job2.id == job1.id {
+		t.Fatalf("truncated/unexpected-EOF job MUST NEVER be cached or reused! reused=%v", reused2)
+	}
+	rec2 := httptest.NewRecorder()
+	streamRamJobToClient(context.Background(), rec2, rec2, store, job2, false, 200*time.Millisecond, 5*time.Second)
+	if !strings.Contains(rec2.Body.String(), `"OK"`) {
+		t.Fatalf("expected fresh response OK, got: %s", rec2.Body.String())
 	}
 }

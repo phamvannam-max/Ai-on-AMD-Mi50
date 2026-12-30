@@ -1211,6 +1211,32 @@ def load_codemode_status() -> dict:
     return {"enabled": enabled, "mode": mode, "strategy": strategy, "effective_strategy": eff_strat, "reasoning_effort": effort, "alive": alive, "deno_installed": deno_ok, "services_count": svc_count}
 
 
+def load_autocont_status() -> dict:
+    """Doc cau hinh Auto-Continue (max_tokens) & Auto-Compact (n_ctx)."""
+    cfg_p = os.path.join(HOME, ".mi50_autocont_config.json")
+    out = {
+        "enabled": True,
+        "auto_continue": True,
+        "max_continues": 3,
+        "auto_compact": True,
+        "compact_threshold_pct": 85,
+        "keep_last_msgs": 6,
+    }
+    try:
+        if os.path.isfile(cfg_p):
+            d = json.load(open(cfg_p, "r", encoding="utf-8"))
+            if isinstance(d, dict):
+                out["enabled"] = bool(d.get("enabled", True))
+                out["auto_continue"] = bool(d.get("auto_continue", True))
+                out["max_continues"] = max(0, min(6, int(d.get("max_continues", 3))))
+                out["auto_compact"] = bool(d.get("auto_compact", True))
+                out["compact_threshold_pct"] = max(50, min(95, int(d.get("compact_threshold_pct", 85))))
+                out["keep_last_msgs"] = max(2, min(24, int(d.get("keep_last_msgs", 6))))
+    except Exception:
+        pass
+    return out
+
+
 def collect_telemetry(include_models: bool = True) -> dict:
     """Thu thap thong so card MI50 + trang thai model/log (chi goi khi ranh hoac ngay sau khi sinh xong token)."""
     global _CACHED_MODELS
@@ -1269,6 +1295,7 @@ def collect_telemetry(include_models: bool = True) -> dict:
         "companions": get_collection_companions(),
         "model_benchmarks": load_model_benchmarks(),
         "codemode": load_codemode_status(),
+        "autocont": load_autocont_status(),
     }
 
 
@@ -3190,6 +3217,28 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 return {"ok": False, "message": f"Khong luu duoc cau hinh Code Mode: {e}"}
             st = load_codemode_status()
             return {"ok": True, "codemode": st, "message": f"Da cap nhat Code Mode: {'BAT' if enabled else 'TAT'} (mode={mode}, strategy={strategy})."}
+
+        if cmd == "autocont_set_config":
+            try:
+                auto_cont = bool(payload.get("auto_continue", True))
+                auto_comp = bool(payload.get("auto_compact", True))
+                enabled = bool(payload.get("enabled", auto_cont or auto_comp)) and (auto_cont or auto_comp)
+                max_c = max(0, min(6, int(payload.get("max_continues", 3))))
+                thr = max(50, min(95, int(payload.get("compact_threshold_pct", 85))))
+                keep = max(2, min(24, int(payload.get("keep_last_msgs", 6))))
+                cfg_p = os.path.join(HOME, ".mi50_autocont_config.json")
+                open(cfg_p, "w", encoding="utf-8").write(json.dumps({
+                    "enabled": enabled,
+                    "auto_continue": auto_cont,
+                    "max_continues": max_c,
+                    "auto_compact": auto_comp,
+                    "compact_threshold_pct": thr,
+                    "keep_last_msgs": keep,
+                }, indent=2))
+            except Exception as e:
+                return {"ok": False, "message": f"Khong luu duoc cau hinh Auto-Continue/Compact: {e}"}
+            st = load_autocont_status()
+            return {"ok": True, "autocont": st, "message": f"Da cap nhat Auto-Continue ({'BAT' if auto_cont else 'TAT'}, max={max_c}) & Auto-Compact ({'BAT' if auto_comp else 'TAT'}, {thr}%)."}
 
         if cmd == "hf_bundle_download":
             confirm_txt = str(payload.get("confirm", "") or "").strip()

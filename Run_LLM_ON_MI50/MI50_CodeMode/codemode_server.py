@@ -512,7 +512,9 @@ def _call_llama(messages: list, tools: list = None, temperature: float = CODE_TE
         body["tool_choice"] = "auto"
 
     t0 = time.perf_counter()
-    for attempt in range(2):
+    backoffs = (0.5, 1.5, 3.0)
+    last_err = None
+    for attempt in range(3):
         raw = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(LLAMA_CHAT_URL, data=raw, headers={"Content-Type": "application/json"})
         try:
@@ -520,11 +522,21 @@ def _call_llama(messages: list, tools: list = None, temperature: float = CODE_TE
                 return json.loads(resp.read().decode("utf-8")), (time.perf_counter() - t0) * 1000.0
         except urllib.error.HTTPError as he:
             err_body = he.read(4096).decode("utf-8", errors="replace")
-            if attempt == 0 and "reasoning_effort" in body and ("reasoning_effort" in err_body.lower() or "template" in err_body.lower()):
+            if "reasoning_effort" in body and ("reasoning_effort" in err_body.lower() or "template" in err_body.lower()):
                 body.pop("reasoning_effort", None)
                 continue
+            if he.code in (502, 503, 504) and attempt < 2:
+                last_err = RuntimeError(f"llama-server HTTP {he.code}: {err_body[:300]}")
+                time.sleep(backoffs[attempt])
+                continue
             raise RuntimeError(f"llama-server HTTP {he.code}: {err_body[:300]}")
-    raise RuntimeError("llama-server call failed")
+        except (urllib.error.URLError, ConnectionResetError, TimeoutError) as ne:
+            last_err = ne
+            if attempt < 2:
+                time.sleep(backoffs[attempt])
+                continue
+            raise RuntimeError(f"llama-server connection error: {ne}")
+    raise RuntimeError(f"llama-server call failed: {last_err}")
 
 
 def _acc_usage(acc: dict, resp_obj: dict):

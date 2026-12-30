@@ -1459,6 +1459,28 @@ DASH_HTML = r"""<!DOCTYPE html>
             <span id="cmInfoTxt" style="font-size:12px;color:#94a3b8;"></span>
           </div>
         </div>
+
+        <div class="card admin-only" style="border-color:#38bdf8;">
+          <h2><span>Auto-Continue (max_tokens) &amp; Auto-Compact (n_ctx)</span><span id="acStatusBadge" class="badge on">BAT</span></h2>
+          <div style="font-size:12px;color:#b5bac1;line-height:1.55;margin-bottom:8px;">
+            Tu dong noi tiep lien mach trong cung luong SSE khi cham <code>max_tokens</code> (<code>finish_reason: "length"</code>, bo qua neu dang goi <code>tool_calls</code>) va tu tom tat lich su cu khi vuot nguong <code>% n_ctx</code> (giu nguyen <code>system</code> + cap <code>tool_calls/tool</code> gan nhat).
+          </div>
+          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;">
+            <label class="ios-wrap" style="padding:3px 9px;border:1px solid #38bdf8;border-radius:999px;background:rgba(56,189,248,0.10);">
+              <span style="font-size:11.5px;color:#7dd3fc;font-weight:700;">Auto-Continue</span>
+              <span class="ios-sw"><input id="acContSw" type="checkbox" checked onchange="saveAutoContCfg()"><span class="ios-sl"></span></span>
+              <span id="lblAcCont" class="ios-st on">BAT</span>
+            </label>
+            <label style="font-size:12px;color:#cbd5e1;">Max noi:<input id="acMaxContInp" type="number" min="0" max="6" value="3" style="width:54px;margin-left:4px;" onchange="saveAutoContCfg()"></label>
+            <label class="ios-wrap" style="padding:3px 9px;border:1px solid #a855f7;border-radius:999px;background:rgba(168,85,247,0.12);">
+              <span style="font-size:11.5px;color:#d8b4fe;font-weight:700;">Auto-Compact</span>
+              <span class="ios-sw"><input id="acCompSw" type="checkbox" checked onchange="saveAutoContCfg()"><span class="ios-sl"></span></span>
+              <span id="lblAcComp" class="ios-st on">BAT</span>
+            </label>
+            <label style="font-size:12px;color:#cbd5e1;">Nguong %:<input id="acThrInp" type="number" min="50" max="95" value="85" style="width:58px;margin-left:4px;" onchange="saveAutoContCfg()"></label>
+            <label style="font-size:12px;color:#cbd5e1;">Giu N luot cuoi:<input id="acKeepInp" type="number" min="2" max="24" value="6" style="width:54px;margin-left:4px;" onchange="saveAutoContCfg()"></label>
+          </div>
+        </div>
       </section>
 
       <!-- CHANNEL 10: DANH SACH API KEY -->
@@ -1775,9 +1797,38 @@ async function _hubJsonSafe(r) {
     throw new Error('HTTP ' + r.status + ' (Cloudflare/Hub tam gian doan, hay F5/thu lai sau 2s)');
   }
 }
+async function _fetchRetry502(url, opts, retries = 3, onWait = null) {
+  const retryCodes = [502, 503, 504, 520, 521, 522, 523, 524, 530];
+  const delays = [3000, 6000, 10000];
+  let lastResp = null;
+  let lastErr = null;
+  for (let att = 0; att <= retries; att++) {
+    try {
+      const resp = await fetch(url, opts);
+      if (retryCodes.includes(resp.status) && att < retries) {
+        lastResp = resp;
+        if (onWait) onWait(resp.status, att + 1, retries, delays[att] || 5000);
+        await new Promise(res => setTimeout(res, delays[att] || 5000));
+        continue;
+      }
+      return resp;
+    } catch (fe) {
+      if (fe && fe.name === 'AbortError') throw fe;
+      lastErr = fe;
+      if (att < retries) {
+        if (onWait) onWait(0, att + 1, retries, delays[att] || 5000);
+        await new Promise(res => setTimeout(res, delays[att] || 5000));
+        continue;
+      }
+      throw fe;
+    }
+  }
+  if (lastResp) return lastResp;
+  throw lastErr || new Error('Loi ket noi Cloudflare 502 sau 3 lan thu lai');
+}
 async function chPrecheck() {
   try {
-    const sr = await fetch('/api/hub/state');
+    const sr = await _fetchRetry502('/api/hub/state', {}, 3);
     if (sr.status === 401) { window.location = '/login'; return 'Het phien dang nhap'; }
     const st = await _hubJsonSafe(sr);
     if (!sr.ok) return st.error || ('HTTP ' + sr.status);
@@ -1881,31 +1932,35 @@ async function chatSend(override) {
     };
 
     const _doChatFetchRetry502 = async (rLevel) => {
+      const retryCodes = [502, 503, 504, 520, 521, 522, 523, 524, 530];
+      const delays = [3000, 6000, 10000];
       let lastResp = null;
       let lastErr = null;
-      for (let att = 0; att < 3; att++) {
+      for (let att = 0; att <= 3; att++) {
         try {
           const resp = await _doChatFetch(rLevel);
-          if ([502, 503, 524, 530].includes(resp.status) && att < 2) {
+          if (retryCodes.includes(resp.status) && att < 3) {
             lastResp = resp;
-            wait.textContent = `Cloudflare HTTP ${resp.status} — tu dong ket noi lai & dong bo RAM (${att + 1}/2)...`;
-            await new Promise(res => setTimeout(res, 3000));
+            const ws = Math.round((delays[att] || 5000) / 1000);
+            wait.textContent = `Cloudflare HTTP ${resp.status} — tu dong ket noi lai & dong bo RAM (lan thu ${att + 1}/3, cho ${ws}s)...`;
+            await new Promise(res => setTimeout(res, delays[att] || 5000));
             continue;
           }
           return resp;
         } catch (fe) {
           if (fe && fe.name === 'AbortError') throw fe;
           lastErr = fe;
-          if (att < 2) {
-            wait.textContent = `Mang chon cho — tu dong thu lai & dong bo RAM (${att + 1}/2)...`;
-            await new Promise(res => setTimeout(res, 3000));
+          if (att < 3) {
+            const ws = Math.round((delays[att] || 5000) / 1000);
+            wait.textContent = `Mang chon cho — tu dong thu lai & dong bo RAM (lan thu ${att + 1}/3, cho ${ws}s)...`;
+            await new Promise(res => setTimeout(res, delays[att] || 5000));
             continue;
           }
           throw fe;
         }
       }
       if (lastResp) return lastResp;
-      throw lastErr || new Error('Loi ket noi Cloudflare 502');
+      throw lastErr || new Error('Loi ket noi Cloudflare 502 sau 3 lan thu lai');
     };
 
     let r = await _doChatFetchRetry502(_rV);
@@ -3598,6 +3653,7 @@ async function refresh() {
   try { syncHfSourcesUI(d.ubuntu.hf_sources || []); } catch (e) { console.error(e); }
   try { syncRulesSkillsUI(d.ubuntu.rules_skills || null, ms); } catch (e) { console.error(e); }
   try { renderCodeModePanel(d.ubuntu.codemode || null); } catch (e) { console.error(e); }
+  try { renderAutoContPanel(d.ubuntu.autocont || null); } catch (e) { console.error(e); }
   try { renderLiveActivityBanner(d.ubuntu, usedVramGb); } catch (e) { console.error(e); }
   try { updateHarnessGuide(d.ubuntu); } catch (e) { console.error(e); }
   const activePath = (ai.model_path && d.ubuntu.llama_status !== 'stopped') ? ai.model_path : '';
@@ -4235,6 +4291,35 @@ async function saveCodeModeCfg() {
   const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'codemode_set_config', enabled, mode: modeVal, strategy})});
   const d = await _hubJsonSafe(r);
   if (d.codemode) renderCodeModePanel(d.codemode);
+  const st = document.getElementById('cmdStatus');
+  if (st) st.innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || '');
+}
+function renderAutoContPanel(ac) {
+  if (!ac) return;
+  const csw = document.getElementById('acContSw'), lc = document.getElementById('lblAcCont');
+  const msw = document.getElementById('acCompSw'), lm = document.getElementById('lblAcComp');
+  const mx = document.getElementById('acMaxContInp'), thr = document.getElementById('acThrInp'), kp = document.getElementById('acKeepInp');
+  const bd = document.getElementById('acStatusBadge');
+  const cOn = !!ac.auto_continue && ac.enabled !== false;
+  const mOn = !!ac.auto_compact && ac.enabled !== false;
+  if (csw && document.activeElement !== csw) csw.checked = cOn;
+  if (lc) { lc.innerText = cOn ? 'BAT' : 'TAT'; lc.className = 'ios-st' + (cOn ? ' on' : ''); }
+  if (msw && document.activeElement !== msw) msw.checked = mOn;
+  if (lm) { lm.innerText = mOn ? 'BAT' : 'TAT'; lm.className = 'ios-st' + (mOn ? ' on' : ''); }
+  if (mx && document.activeElement !== mx && ac.max_continues !== undefined) mx.value = String(ac.max_continues);
+  if (thr && document.activeElement !== thr && ac.compact_threshold_pct !== undefined) thr.value = String(ac.compact_threshold_pct);
+  if (kp && document.activeElement !== kp && ac.keep_last_msgs !== undefined) kp.value = String(ac.keep_last_msgs);
+  if (bd) { bd.className = 'badge ' + ((cOn || mOn) ? 'on' : 'off'); bd.innerText = (cOn && mOn) ? 'AUTO BOTH ON' : (cOn ? 'CONTINUE ON' : (mOn ? 'COMPACT ON' : 'DANG TAT')); }
+}
+async function saveAutoContCfg() {
+  const auto_continue = !!(document.getElementById('acContSw') || {}).checked;
+  const auto_compact = !!(document.getElementById('acCompSw') || {}).checked;
+  const max_continues = parseInt((document.getElementById('acMaxContInp') || {}).value || '3', 10);
+  const compact_threshold_pct = parseInt((document.getElementById('acThrInp') || {}).value || '85', 10);
+  const keep_last_msgs = parseInt((document.getElementById('acKeepInp') || {}).value || '6', 10);
+  const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'autocont_set_config', enabled: auto_continue || auto_compact, auto_continue, auto_compact, max_continues, compact_threshold_pct, keep_last_msgs})});
+  const d = await _hubJsonSafe(r);
+  if (d.autocont) renderAutoContPanel(d.autocont);
   const st = document.getElementById('cmdStatus');
   if (st) st.innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || '');
 }

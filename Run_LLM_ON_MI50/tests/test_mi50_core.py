@@ -633,6 +633,19 @@ class TestMi50Core(unittest.TestCase):
         self.assertIn("def load_codemode_status(", ua)
         self.assertIn('if cmd == "codemode_set_config":', ua)
 
+    def test_24_autocont_and_compaction(self):
+        ac_src = open(os.path.join(ROOT, "MI50_Relay_Hub", "go_edge", "auto_cont.go"), encoding="utf-8").read()
+        rs = open(os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py"), encoding="utf-8").read()
+        ua = open(os.path.join(ROOT, "MI50_Relay_Hub", "ubuntu_agent.py"), encoding="utf-8").read()
+        self.assertIn("func runLlamaAutoContStream(", ac_src)
+        self.assertIn("func maybeCompactPayload(", ac_src)
+        self.assertIn("func safeCompactSplitIndex(", ac_src)
+        self.assertNotIn("atomic.Int64", ac_src)
+        self.assertIn('id="acContSw"', rs)
+        self.assertIn('id="acCompSw"', rs)
+        self.assertIn("def load_autocont_status(", ua)
+        self.assertIn('if cmd == "autocont_set_config":', ua)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestMi50Core)

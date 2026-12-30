@@ -106,7 +106,7 @@ func (s *secretState) load() (string, string) {
 
 func setCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-MI50-CodeMode, X-MI50-CodeMode-Strategy, X-MI50-Job-Id")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-MI50-CodeMode, X-MI50-CodeMode-Strategy, X-MI50-Job-Id, X-MI50-AutoCont")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 }
 
@@ -229,7 +229,8 @@ func edgeClientIP(r *http.Request) string {
 
 func doLlamaChatPost(r *http.Request, llamaBase string, outBody []byte) (*http.Response, error) {
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	backoffs := []time.Duration{50 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond}
+	for attempt := 0; attempt < 3; attempt++ {
 		if r.Context().Err() != nil {
 			return nil, r.Context().Err()
 		}
@@ -240,11 +241,16 @@ func doLlamaChatPost(r *http.Request, llamaBase string, outBody []byte) (*http.R
 		upReq.Header.Set("Content-Type", "application/json")
 		resp, err := llamaCli.Do(upReq)
 		if err == nil {
+			if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < 2 && r.Context().Err() == nil {
+				_ = resp.Body.Close()
+				time.Sleep(backoffs[attempt])
+				continue
+			}
 			return resp, nil
 		}
 		lastErr = err
-		if attempt == 0 && r.Context().Err() == nil {
-			time.Sleep(30 * time.Millisecond)
+		if attempt < 2 && r.Context().Err() == nil {
+			time.Sleep(backoffs[attempt])
 		}
 	}
 	return nil, lastErr
@@ -453,16 +459,36 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 		if cmURL == "" {
 			cmURL = "http://127.0.0.1:8091"
 		}
-		upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(cmURL, "/")+"/v1/chat/completions", bytes.NewReader(rawBody))
-		if err != nil {
-			writeJSON(mw, http.StatusInternalServerError, map[string]any{"error": map[string]any{"message": err.Error(), "type": "codemode_error"}})
-			return
+		var resp *http.Response
+		var err error
+		cmBackoffs := []time.Duration{100 * time.Millisecond, 300 * time.Millisecond, 700 * time.Millisecond}
+		for attempt := 0; attempt < 3; attempt++ {
+			if r.Context().Err() != nil {
+				err = r.Context().Err()
+				break
+			}
+			upReq, reqErr := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(cmURL, "/")+"/v1/chat/completions", bytes.NewReader(rawBody))
+			if reqErr != nil {
+				writeJSON(mw, http.StatusInternalServerError, map[string]any{"error": map[string]any{"message": reqErr.Error(), "type": "codemode_error"}})
+				return
+			}
+			upReq.Header.Set("Content-Type", "application/json")
+			if strat := strings.TrimSpace(r.Header.Get("X-MI50-CodeMode-Strategy")); strat != "" {
+				upReq.Header.Set("X-MI50-CodeMode-Strategy", strat)
+			}
+			resp, err = llamaCli.Do(upReq)
+			if err == nil {
+				if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < 2 && r.Context().Err() == nil {
+					_ = resp.Body.Close()
+					time.Sleep(cmBackoffs[attempt])
+					continue
+				}
+				break
+			}
+			if attempt < 2 && r.Context().Err() == nil {
+				time.Sleep(cmBackoffs[attempt])
+			}
 		}
-		upReq.Header.Set("Content-Type", "application/json")
-		if strat := strings.TrimSpace(r.Header.Get("X-MI50-CodeMode-Strategy")); strat != "" {
-			upReq.Header.Set("X-MI50-CodeMode-Strategy", strat)
-		}
-		resp, err := llamaCli.Do(upReq)
 		if err != nil {
 			writeJSON(mw, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"message": "MI50 Code Mode (:8091) chua bat. Chay: bash ~/Run_LLM_ON_MI50/MI50_CodeMode/install_codemode.sh", "type": "codemode_unavailable"}})
 			return
@@ -509,10 +535,17 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 		payload["stream_options"] = sOpts
 	}
 	injectActiveModelRules(payload)
+	acCfg := loadAutoContConfig()
+	if shouldBypassAutoCont(r) {
+		acCfg.Enabled = false
+	}
 	outBody, _ := json.Marshal(payload)
 
 	if !wantStream {
-		resp, err := doLlamaChatPost(r, llamaBase, outBody)
+		if acCfg.Enabled && acCfg.AutoCompact {
+			maybeCompactPayload(r.Context(), llamaBase, payload, acCfg, 0)
+		}
+		st, ct, rawResp, err := runAutoContinueNonStream(r.Context(), llamaBase, payload, acCfg)
 		if err != nil {
 			log.Printf("[EDGE] llama dial/post error (%s, stream=false, body=%dB): %v", edgeClientIP(r), len(outBody), err)
 			writeJSON(mw, http.StatusServiceUnavailable, map[string]any{
@@ -523,27 +556,30 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 			})
 			return
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 400 {
-			log.Printf("[EDGE] llama HTTP %d (%s, stream=false, dt=%s)", resp.StatusCode, edgeClientIP(r), time.Since(startedAt).Round(time.Millisecond))
+		if st >= 400 {
+			log.Printf("[EDGE] llama HTTP %d (%s, stream=false, dt=%s)", st, edgeClientIP(r), time.Since(startedAt).Round(time.Millisecond))
 		}
 		setCORS(mw)
-		if ct := resp.Header.Get("Content-Type"); ct != "" {
+		if ct != "" {
 			mw.Header().Set("Content-Type", ct)
 		} else {
 			mw.Header().Set("Content-Type", "application/json; charset=utf-8")
 		}
-		mw.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(mw, resp.Body)
+		mw.WriteHeader(st)
+		_, _ = mw.Write(rawResp)
 		return
 	}
 
 	// Streaming path: decoupled RAM buffer producer so GPU generates at 100% continuous speed
-	// with zero network backpressure and instant RAM replay/sync when Harness reconnects after a drop.
+	// with zero network backpressure, instant RAM replay/sync, and seamless Auto-Continue on max_tokens.
 	fp := computeChatFingerprint(ownerKey, modelName, payload)
 	reqJobID := strings.TrimSpace(r.Header.Get("X-MI50-Job-Id"))
+	payloadCopy := make(map[string]any, len(payload))
+	for k, v := range payload {
+		payloadCopy[k] = v
+	}
 	job, reused := ramStore.FindOrCreate(reqJobID, fp, modelName, func(upCtx context.Context, j *ramStreamJob) {
-		runLlamaToRamProducer(upCtx, llamaBase, outBody, ramStore, j)
+		runLlamaAutoContStream(upCtx, llamaBase, payloadCopy, ramStore, j, acCfg)
 	})
 	if reused {
 		log.Printf("[RAM-BUF] Harness/Client RAM sync HIT job=%s (%s, model=%s)", job.id, edgeClientIP(r), modelName)

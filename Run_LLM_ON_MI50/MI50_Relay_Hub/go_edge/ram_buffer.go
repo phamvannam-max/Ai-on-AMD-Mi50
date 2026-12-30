@@ -328,7 +328,8 @@ func (s *ramStreamStore) Stats() map[string]any {
 
 func doLlamaChatPostCtx(ctx context.Context, llamaBase string, outBody []byte) (*http.Response, error) {
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	backoffs := []time.Duration{50 * time.Millisecond, 200 * time.Millisecond, 500 * time.Millisecond}
+	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -339,11 +340,16 @@ func doLlamaChatPostCtx(ctx context.Context, llamaBase string, outBody []byte) (
 		upReq.Header.Set("Content-Type", "application/json")
 		resp, err := llamaCli.Do(upReq)
 		if err == nil {
+			if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt < 2 && ctx.Err() == nil {
+				_ = resp.Body.Close()
+				time.Sleep(backoffs[attempt])
+				continue
+			}
 			return resp, nil
 		}
 		lastErr = err
-		if attempt == 0 && ctx.Err() == nil {
-			time.Sleep(30 * time.Millisecond)
+		if attempt < 2 && ctx.Err() == nil {
+			time.Sleep(backoffs[attempt])
 		}
 	}
 	return nil, lastErr

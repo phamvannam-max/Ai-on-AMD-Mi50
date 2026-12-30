@@ -72,7 +72,7 @@ MIN_PARALLEL_SLOTS = 1
 MAX_PARALLEL_SLOTS = 3
 DEFAULT_PARALLEL_SLOTS = 1
 VALID_TIERED_CACHE_MODES = ("off", "auto", "max_ctx", "oversize")
-VALID_SPEC_MODES = ("auto", "off", "ngram_mod", "ngram_simple", "draft", "draft_ngram")
+VALID_SPEC_MODES = ("auto", "off", "ngram_mod", "ngram_simple", "draft", "draft_ngram", "draft_mtp", "draft_mtp_ngram")
 VALID_BATCH_PRESETS = ("auto", "l2_fast", "standard", "xl")
 
 
@@ -135,6 +135,35 @@ def auto_match_draft_for_model(model_path: str, available_drafts: list = None) -
     return cands[0][2]
 
 
+def is_draft_compatible_with_model(model_path: str, draft_path: str) -> bool:
+    """Kiem tra draft_path co cung ho tokenizer voi model_path khong (tranh crash SIGSEGV khi gan nham dflash Muse vao Qwen4)."""
+    mp = str(model_path or "").strip()
+    dp = str(draft_path or "").strip()
+    if not dp or not os.path.isfile(dp):
+        return False
+    if not mp:
+        return True
+    m_base = os.path.basename(mp).lower()
+    m_low = m_base + " " + mp.lower()
+    d_base = os.path.basename(dp).lower()
+    try:
+        if os.path.realpath(dp) == os.path.realpath(mp):
+            return False
+    except Exception:
+        pass
+    if "dflash" in d_base:
+        # DFlash chi tuong thich dung ho model ghi trong ten (vd dflash-Muse -> chi Muse)
+        for fam in ("muse", "qwen4", "qwen3", "llama", "gemma", "deepseek"):
+            if fam in d_base:
+                return fam in m_low
+        return False
+    # Draft .gguf nho thuong: neu thuoc cac ho dac trung thi bat buoc khop ho
+    for fam in ("muse", "qwen4", "qwen3.8", "qwen3.5", "qwen3", "qwen2.5", "llama", "gemma", "deepseek"):
+        if fam in d_base:
+            return fam in m_low
+    return True
+
+
 def resolve_maxspeed_v2_flags(
     spec_mode: str = "auto",
     draft_path: str = "",
@@ -156,6 +185,8 @@ def resolve_maxspeed_v2_flags(
       * Loai bo ngram-cache (-38%). Chi tat khi nguoi dung chu dong chon 'off'."""
     sm = _norm_spec_mode(spec_mode, default="auto")
     dp = str(draft_path or "").strip()
+    if dp and model_path and not is_draft_compatible_with_model(model_path, dp):
+        dp = ""
     has_draft = bool(dp and os.path.isfile(dp))
     # Tuong thich nguoc Collections: neu chi truyen draft_path (vd dflash) ma spec_mode='off' -> auto 'draft'
     if sm == "off" and has_draft:
@@ -215,6 +246,16 @@ def resolve_maxspeed_v2_flags(
         spec_type_arg = "ngram-simple"
         draft_max = 16
         draft_min = 2
+        ngram_size_n = 12
+        ngram_size_m = 48
+    elif sm == "draft_mtp":
+        spec_type_arg = "draft-mtp"
+        draft_max = 3
+        draft_min = 0
+    elif sm == "draft_mtp_ngram":
+        spec_type_arg = "draft-mtp,ngram-mod"
+        draft_max = 3
+        draft_min = 0
         ngram_size_n = 12
         ngram_size_m = 48
     elif sm in ("draft", "draft_ngram") and has_draft:
@@ -362,6 +403,16 @@ def compute_tiered_cache_plan(mode: str, meta: dict, model_gb: float, kv_gb: flo
     }
 
 
+def _gpu_visibility_env_pairs(hip_vis: str) -> dict:
+    """Chong loi ROCm double-masking: ROCR_VISIBLE_DEVICES chon card vat ly & danh so lai tu 0,
+    con HIP_VISIBLE_DEVICES phai dung chi so logic 0..N-1 (khong truyen lai '1' khi chi co 1 card!)."""
+    toks = [x.strip() for x in str(hip_vis or "").split(",") if x.strip() != ""]
+    if not toks:
+        return {}
+    logical = ",".join(str(i) for i in range(len(toks)))
+    return {"ROCR_VISIBLE_DEVICES": ",".join(toks), "HIP_VISIBLE_DEVICES": logical}
+
+
 def _clamp_parallel_slots(val, default: int = DEFAULT_PARALLEL_SLOTS) -> int:
     try:
         n = int(val)
@@ -382,6 +433,7 @@ from mi50_shared import (
     get_cloudflare_status, apply_cloudflare_config, apply_system_power,
     load_download_schedules, add_download_schedule, update_download_schedule_action, start_download_scheduler_loop,
     load_hf_sources, add_hf_source, remove_hf_source, fetch_hf_source_repos, inspect_hf_repo_bundle,
+    validate_gguf_integrity, extract_hf_repo_from_url,
     list_rules_and_skills, save_md_doc, delete_md_doc, upsert_model_rule_mapping, delete_model_rule_mapping, compile_active_rules_for_model,
     load_harness2_lessons, save_harness2_lesson, clear_harness2_lessons, evaluate_probe_response, propose_rule_variants,
 )
@@ -464,7 +516,8 @@ DEFAULT_TOP_P = 0.95
 DEFAULT_TOP_K = 64
 DEFAULT_REASONING_EFFORT = "high"
 VALID_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
-VALID_PCIE_BW_MODES = ("auto", "x16", "x8", "x4")
+VALID_PCIE_BW_MODES = ("x16", "auto", "x8", "x4")
+DEFAULT_PCIE_BW_MODE = "x16"
 _BIN_HELP_CACHE = {}
 
 
@@ -532,18 +585,19 @@ def load_default_model_cfg() -> dict:
                     "flash_attn": bool(d["flash_attn"]) if "flash_attn" in d and d["flash_attn"] is not None else True,
                     "hbm_turbo_q2": bool(d["hbm_turbo_q2"]) if "hbm_turbo_q2" in d and d["hbm_turbo_q2"] is not None else True,
                     "hip_graphs": bool(d["hip_graphs"]) if "hip_graphs" in d and d["hip_graphs"] is not None else True,
+                    "disable_mmproj": bool(d.get("disable_mmproj", False)),
                     "spec_mode": _norm_spec_mode(d.get("spec_mode"), default="auto"),
                     "draft_path": str(d.get("draft_path", "") or "").strip(),
                     "batch_preset": _norm_batch_preset(d.get("batch_preset", "auto")),
-                    "tiered_cache_mode": _norm_tiered_cache_mode(d.get("tiered_cache_mode", "off")),
+                    "tiered_cache_mode": _norm_tiered_cache_mode(d.get("tiered_cache_mode") if d.get("tiered_cache_mode") is not None else "auto"),
                     "engine_mode": em,
                     "boot_delay_sec": bd,
-                    "pcie_bw_mode": str(d.get("pcie_bw_mode", "auto") or "auto").strip().lower() if str(d.get("pcie_bw_mode", "auto") or "auto").strip().lower() in VALID_PCIE_BW_MODES else "auto",
+                    "pcie_bw_mode": str(d.get("pcie_bw_mode", DEFAULT_PCIE_BW_MODE) or DEFAULT_PCIE_BW_MODE).strip().lower() if str(d.get("pcie_bw_mode", DEFAULT_PCIE_BW_MODE) or DEFAULT_PCIE_BW_MODE).strip().lower() in VALID_PCIE_BW_MODES else DEFAULT_PCIE_BW_MODE,
                     **sp,
                 }
     except Exception:
         pass
-    return {"enabled": False, "model_path": "", "model_name": "", "ctx_size": 0, "kv_type": "", "ngl": 0, "port": LOCAL_LLAMA_PORT, "gpu_mode": gm, "split_mode": "layer", "parallel_slots": DEFAULT_PARALLEL_SLOTS, "cache_reuse": DEFAULT_CACHE_REUSE, "flash_attn": True, "hbm_turbo_q2": True, "hip_graphs": True, "spec_mode": "auto", "draft_path": "", "batch_preset": "auto", "tiered_cache_mode": "off", "engine_mode": "rocm_gfx906", "boot_delay_sec": 30, "pcie_bw_mode": "auto", "temperature": DEFAULT_TEMP, "top_p": DEFAULT_TOP_P, "top_k": DEFAULT_TOP_K, "reasoning_effort": DEFAULT_REASONING_EFFORT}
+    return {"enabled": False, "model_path": "", "model_name": "", "ctx_size": 0, "kv_type": "", "ngl": 0, "port": LOCAL_LLAMA_PORT, "gpu_mode": gm, "split_mode": "layer", "parallel_slots": DEFAULT_PARALLEL_SLOTS, "cache_reuse": DEFAULT_CACHE_REUSE, "flash_attn": True, "hbm_turbo_q2": True, "hip_graphs": True, "disable_mmproj": False, "spec_mode": "auto", "draft_path": "", "batch_preset": "auto", "tiered_cache_mode": "auto", "engine_mode": "rocm_gfx906", "boot_delay_sec": 30, "pcie_bw_mode": DEFAULT_PCIE_BW_MODE, "temperature": DEFAULT_TEMP, "top_p": DEFAULT_TOP_P, "top_k": DEFAULT_TOP_K, "reasoning_effort": DEFAULT_REASONING_EFFORT}
 
 
 def save_default_model_cfg(cfg: dict) -> dict:
@@ -568,9 +622,9 @@ def save_default_model_cfg(cfg: dict) -> dict:
     except Exception:
         bd = 30
     sp = _parse_sampling_params(cfg)
-    pbw = str(cfg.get("pcie_bw_mode", "auto") or "auto").strip().lower()
+    pbw = str(cfg.get("pcie_bw_mode", DEFAULT_PCIE_BW_MODE) or DEFAULT_PCIE_BW_MODE).strip().lower()
     if pbw not in VALID_PCIE_BW_MODES:
-        pbw = "auto"
+        pbw = DEFAULT_PCIE_BW_MODE
     out = {
         "enabled": bool(cfg.get("enabled", False)) and bool(mp),
         "model_path": mp,
@@ -586,10 +640,11 @@ def save_default_model_cfg(cfg: dict) -> dict:
         "flash_attn": bool(cfg["flash_attn"]) if cfg.get("flash_attn") is not None else True,
         "hbm_turbo_q2": bool(cfg["hbm_turbo_q2"]) if cfg.get("hbm_turbo_q2") is not None else True,
         "hip_graphs": bool(cfg["hip_graphs"]) if cfg.get("hip_graphs") is not None else True,
+        "disable_mmproj": bool(cfg.get("disable_mmproj", False)),
         "spec_mode": _norm_spec_mode(cfg.get("spec_mode"), default="auto"),
         "draft_path": str(cfg.get("draft_path", "") or "").strip(),
         "batch_preset": _norm_batch_preset(cfg.get("batch_preset", "auto")),
-        "tiered_cache_mode": _norm_tiered_cache_mode(cfg.get("tiered_cache_mode", "off")),
+        "tiered_cache_mode": _norm_tiered_cache_mode(cfg.get("tiered_cache_mode") if cfg.get("tiered_cache_mode") is not None else "auto"),
         "engine_mode": em,
         "boot_delay_sec": bd,
         "pcie_bw_mode": pbw,
@@ -939,8 +994,8 @@ def get_p2p_topology_info(force: bool = False) -> dict:
 
 
 def get_collection_companions() -> dict:
-    """Quet toan bo file dinh kem cho mode [Collections]: bang n-gram, draft/dflash va mmproj."""
-    ngrams, mmprojs, drafts = [], [], []
+    """Quet toan bo file dinh kem cho mode [Collections]: bang n-gram, draft/dflash va mmproj (kiem tra toan ven GGUF)."""
+    ngrams, mmprojs, drafts, corrupt_ngrams = [], [], [], []
     seen = set()
     for base in load_model_dirs():
         if not os.path.isdir(base):
@@ -957,9 +1012,16 @@ def get_collection_companions() -> dict:
                     sz = round(os.path.getsize(full) / (1024 ** 3), 2)
                 except Exception:
                     sz = 0.0
-                if "ngram" in fl and sz >= 1.0:
+                if "ngram" in fl and sz >= 0.5:
                     seen.add(full)
-                    ngrams.append({"path": full, "name": fn, "size_gb": sz, "dir": r})
+                    chk = validate_gguf_integrity(full)
+                    if chk.get("ok"):
+                        ngrams.append({"path": full, "name": fn, "size_gb": sz, "dir": r, "valid": True})
+                    else:
+                        corrupt_ngrams.append({
+                            "path": full, "name": fn, "size_gb": sz, "dir": r,
+                            "valid": False, "error": chk.get("reason", "File bi cut/loi"),
+                        })
                 elif (fl.startswith(("dflash", "draft")) or "-draft-" in fl) and sz >= 0.05:
                     seen.add(full)
                     drafts.append({"path": full, "name": fn, "size_gb": sz, "dir": r, "kind": "dflash" if "dflash" in fl else "draft"})
@@ -969,7 +1031,7 @@ def get_collection_companions() -> dict:
                 elif (0.15 <= sz <= 4.5) and ("ngram" not in fl) and ("mmproj" not in fl) and ("-00002-of-" not in fl):
                     seen.add(full)
                     drafts.append({"path": full, "name": fn, "size_gb": sz, "dir": r, "kind": "small_llm"})
-    return {"ngrams": ngrams, "drafts": drafts, "mmprojs": mmprojs}
+    return {"ngrams": ngrams, "corrupt_ngrams": corrupt_ngrams, "drafts": drafts, "mmprojs": mmprojs}
 
 
 BENCHMARKS_JSON = os.path.join(HOME, ".mi50_model_benchmarks.json")
@@ -1045,6 +1107,110 @@ def record_model_benchmark(entry: dict) -> list:
     return items
 
 
+def _read_external_download_state() -> dict:
+    """Phat hien tien trinh tai model nen (vd fast_resume_bf16.py / curl / wget) de luon hien thi tren Web."""
+    now = time.time()
+    ext_json = os.path.join(HOME, ".mi50_ext_download.json")
+    try:
+        if os.path.isfile(ext_json) and (now - os.path.getmtime(ext_json) <= 120):
+            d = json.load(open(ext_json, "r", encoding="utf-8"))
+            if isinstance(d, dict) and d.get("running"):
+                return {
+                    "running": True,
+                    "pct": float(d.get("pct", 0.0) or 0.0),
+                    "filename": str(d.get("filename") or "Model .gguf"),
+                    "message": str(d.get("message") or "Dang tai nen..."),
+                }
+    except Exception:
+        pass
+
+    bf_log = os.path.join(HOME, "mi50_bf16_resume.log")
+    try:
+        if os.path.isfile(bf_log) and (now - os.path.getmtime(bf_log) <= 180):
+            txt = open(bf_log, "r", encoding="utf-8", errors="ignore").read()[-2000:]
+            if "DONE_BF16" not in txt:
+                m_lines = re.findall(r"\[FAST-8T\]\s+([\d.]+)%\s*\|\s*\+([\d.]+)/([\d.]+)\s*MiB\s*\|\s*([\d.]+)\s*MB/s\s*\|\s*ETA\s*([\d.]+m)", txt)
+                if m_lines:
+                    pct_s, done_s, rem_s, spd_s, eta_s = m_lines[-1]
+                    pct = float(pct_s)
+                    msg = f"Dang tai song song 8 luong Qwen4-35B-A3B-ngram-BF16.gguf: {pct:.2f}% (+{done_s}/{rem_s} MiB | {spd_s} MB/s | ETA {eta_s})"
+                    return {
+                        "running": True,
+                        "pct": pct,
+                        "filename": "Qwen4-35B-A3B-ngram-BF16.gguf",
+                        "message": msg,
+                    }
+    except Exception:
+        pass
+
+    # Fallback: bat ky file *.gguf.part nao vua duoc ghi trong 25s qua
+    try:
+        for base in load_model_dirs():
+            if not os.path.isdir(base):
+                continue
+            for r, _, fs in os.walk(base):
+                for fn in fs:
+                    if fn.lower().endswith(".gguf.part"):
+                        fp = os.path.join(r, fn)
+                        if now - os.path.getmtime(fp) <= 25:
+                            gb = os.path.getsize(fp) / (1024 ** 3)
+                            clean_n = fn[:-5]
+                            return {
+                                "running": True,
+                                "pct": 0.0,
+                                "filename": clean_n,
+                                "message": f"Dang tai nen {clean_n}: da luu {gb:.2f} GiB (.part)",
+                            }
+    except Exception:
+        pass
+    return {"running": False, "pct": 0.0, "filename": "", "message": ""}
+
+
+def load_codemode_status() -> dict:
+    """Doc trang thai Code Mode (config ~/.mi50_codemode_config.json + services + health :8091)."""
+    cfg_p = os.path.join(HOME, ".mi50_codemode_config.json")
+    svc_p = os.path.join(HOME, ".mi50_codemode_services.json")
+    enabled, mode, strategy, effort = True, "auto", "auto", "low"
+    try:
+        if os.path.isfile(cfg_p):
+            d = json.load(open(cfg_p, "r", encoding="utf-8"))
+            if isinstance(d, dict):
+                mode = str(d.get("mode") or "auto").strip().lower()
+                if mode not in ("auto", "opt_in", "off"):
+                    mode = "auto"
+                strategy = str(d.get("strategy") or "auto").strip().lower()
+                if strategy not in ("auto", "two_step", "direct_sdk", "direct_return"):
+                    strategy = "auto"
+                effort = str(d.get("reasoning_effort") or "low").strip().lower()
+                if effort not in ("low", "high", "xhigh"):
+                    effort = "low"
+                enabled = bool(d.get("enabled", True)) and mode != "off"
+    except Exception:
+        pass
+    svc_count = 0
+    try:
+        if os.path.isfile(svc_p):
+            sd = json.load(open(svc_p, "r", encoding="utf-8"))
+            svcs = sd.get("services") if isinstance(sd, dict) else {}
+            if isinstance(svcs, dict):
+                svc_count = sum(1 for v in svcs.values() if isinstance(v, dict) and v.get("enabled", True))
+    except Exception:
+        pass
+    alive = False
+    deno_ok = False
+    eff_strat = strategy
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8091/health", timeout=0.6) as r:
+            if r.status == 200:
+                hd = json.loads(r.read().decode("utf-8"))
+                alive = bool(hd.get("ok"))
+                deno_ok = bool(hd.get("deno_installed"))
+                eff_strat = str(hd.get("effective_strategy") or strategy)
+    except Exception:
+        pass
+    return {"enabled": enabled, "mode": mode, "strategy": strategy, "effective_strategy": eff_strat, "reasoning_effort": effort, "alive": alive, "deno_installed": deno_ok, "services_count": svc_count}
+
+
 def collect_telemetry(include_models: bool = True) -> dict:
     """Thu thap thong so card MI50 + trang thai model/log (chi goi khi ranh hoac ngay sau khi sinh xong token)."""
     global _CACHED_MODELS
@@ -1053,6 +1219,29 @@ def collect_telemetry(include_models: bool = True) -> dict:
     if include_models or not _CACHED_MODELS:
         _CACHED_MODELS = get_models(gpus_now, gpu_mode=gm)
     details = get_llama_details(gpus_now)
+    dl_run = bool(DOWNLOAD_STATE.get("running", False))
+    dl_pct = float(DOWNLOAD_STATE.get("pct", 0.0) or 0.0)
+    dl_msg = str(DOWNLOAD_STATE.get("message", "") or "")
+    dl_fn = str(DOWNLOAD_STATE.get("filename", "") or "")
+    scheds = [
+        {k: v for k, v in it.items() if k != "hf_token"}
+        for it in load_download_schedules()[-20:]
+    ]
+    if not dl_run:
+        ext_dl = _read_external_download_state()
+        if ext_dl.get("running"):
+            dl_run = True
+            dl_pct = ext_dl["pct"]
+            dl_fn = ext_dl["filename"]
+            dl_msg = ext_dl["message"]
+            scheds.append({
+                "id": "ext_live_dl",
+                "filename": dl_fn,
+                "status": "downloading",
+                "message": dl_msg,
+                "target_dir": "Tai nen (tu noi tiep khi xong)",
+                "updated_at": time.strftime("%Y/%m/%d %H/%M"),
+            })
     return {
         "ip": get_ip(),
         "gpus": gpus_now,
@@ -1068,20 +1257,18 @@ def collect_telemetry(include_models: bool = True) -> dict:
         "logs": get_logs(25),
         "has_engine": os.path.exists(LLAMA_SERVER),
         "installed_engines": _get_installed_engines(),
-        "download_msg": DOWNLOAD_STATE["message"],
-        "download_pct": DOWNLOAD_STATE.get("pct", 0.0),
-        "download_running": DOWNLOAD_STATE.get("running", False),
-        "download_filename": DOWNLOAD_STATE.get("filename", ""),
-        "download_schedules": [
-            {k: v for k, v in it.items() if k != "hf_token"}
-            for it in load_download_schedules()[-20:]
-        ],
+        "download_msg": dl_msg,
+        "download_pct": dl_pct,
+        "download_running": dl_run,
+        "download_filename": dl_fn,
+        "download_schedules": scheds,
         "hf_sources": load_hf_sources(),
         "rules_skills": list_rules_and_skills(active_model=details["active_model"]),
         "system_compute": get_system_compute_info(),
         "p2p_topo": get_p2p_topology_info(),
         "companions": get_collection_companions(),
         "model_benchmarks": load_model_benchmarks(),
+        "codemode": load_codemode_status(),
     }
 
 
@@ -1249,6 +1436,11 @@ def _resolve_gpu_selection(gpus: list, mode: str = "", model_path: str = "", req
         p1 = calc_auto_vram_plan(model_path, [cand], req_ctx=req_ctx, req_kv=req_kv, use_total=use_total)
         if p1["ngl"] >= p1["layers"] and p1["vram_gb"] > 0 and p1["est_vram_gb"] <= p1["vram_gb"] - 0.4:
             return [cand], str(cand.get("index", 1)), "smart"
+        # Tranh tach 2 card (mat ~40% tok/s vi sync PCIe Hops=2) khi model nho <= 12.5 GB chi can ha KV ve q8_0 la vua khit 1 card
+        if not req_kv:
+            p1_q8 = calc_auto_vram_plan(model_path, [cand], req_ctx=req_ctx, req_kv="q8_0", use_total=use_total)
+            if p1_q8["ngl"] >= p1_q8["layers"] and p1_q8["vram_gb"] > 0 and p1_q8["est_vram_gb"] <= p1_q8["vram_gb"] - 0.4:
+                return [cand], str(cand.get("index", 1)), "smart"
     return healthy, all_str, gm
 
 
@@ -1571,9 +1763,13 @@ def get_models(gpus=None, gpu_mode: str = ""):
                         is_col = bool(m_sp) or ("gsq-rco" in fn.lower()) or ("ista-daslab" in r.lower())
                         part2_ok = True
                         part2_target = ""
+                        part2_error = ""
                         if m_sp:
                             p2 = re.sub(r"-00001-of-(\d{5})\.gguf$", r"-00002-of-\1.gguf", full, flags=re.IGNORECASE)
-                            part2_ok = os.path.isfile(p2) and (os.path.getsize(p2) > 500 * 1024 * 1024)
+                            p2_chk = validate_gguf_integrity(p2)
+                            part2_ok = bool(p2_chk.get("ok"))
+                            if not part2_ok:
+                                part2_error = p2_chk.get("reason", "Thieu file 00002")
                             if os.path.islink(p2):
                                 part2_target = os.readlink(p2)
                             elif os.path.isfile(p2):
@@ -1582,7 +1778,7 @@ def get_models(gpus=None, gpu_mode: str = ""):
                         entry = {
                             "path": full, "name": fn, "size_gb": round(get_model_size_gb(full), 2),
                             "is_collection": is_col, "split_total": int(m_sp.group(1)) if m_sp else 1,
-                            "part2_ok": part2_ok, "part2_target": part2_target,
+                            "part2_ok": part2_ok, "part2_target": part2_target, "part2_error": part2_error,
                             "is_moe": bool(m_meta.get("is_moe", False)),
                             "expert_count": int(m_meta.get("expert_count", 0) or 0),
                         }
@@ -1624,6 +1820,7 @@ def get_llama_details(gpus=None) -> dict:
     active_hip_graphs = True
     active_spec_mode = "off"
     active_draft_path = ""
+    active_mmproj = ""
     active_batch_preset = "auto"
     active_tiered_cache = "off"
     active_temp = None
@@ -1648,7 +1845,9 @@ def get_llama_details(gpus=None) -> dict:
                 try:
                     raw_env = open(f"/proc/{pid_s}/environ", "rb").read().split(b"\x00")
                     for item in raw_env:
-                        if item.startswith((b"HIP_VISIBLE_DEVICES=", b"ROCR_VISIBLE_DEVICES=")) and not active_hip_gpus:
+                        if item.startswith(b"ROCR_VISIBLE_DEVICES="):
+                            active_hip_gpus = item.split(b"=", 1)[1].decode("utf-8", "replace").strip()
+                        elif item.startswith(b"HIP_VISIBLE_DEVICES=") and not active_hip_gpus:
                             active_hip_gpus = item.split(b"=", 1)[1].decode("utf-8", "replace").strip()
                         elif item.startswith(b"GPU_MAX_HW_QUEUES="):
                             if item.split(b"=", 1)[1].decode("utf-8", "replace").strip() in ("1", "2"):
@@ -1724,12 +1923,17 @@ def get_llama_details(gpus=None) -> dict:
                             pass
                 if "--cpu-moe" in toks or "-cmoe" in toks:
                     active_tiered_cache = "oversize"
-                elif "--n-cpu-moe" in toks or "-ncmoe" in toks or "--moe-cache-mib" in toks or "-fit" in toks or "--fit" in toks:
+                elif "--n-cpu-moe" in toks or "-ncmoe" in toks or "--moe-cache-mib" in toks or "-fit" in toks or "--fit" in toks or "-lm" in toks:
                     active_tiered_cache = "auto"
                 active_draft_path = _arg("--model-draft", "") or _arg("--spec-draft-model", "") or _arg("-md", "")
+                active_mmproj = _arg("--mmproj", "")
                 st_arg = (_arg("--spec-type", "") or "").strip().lower()
                 if st_arg:
-                    if "ngram-mod" in st_arg and ("draft" in st_arg or active_draft_path):
+                    if "draft-mtp" in st_arg and "ngram-mod" in st_arg:
+                        active_spec_mode = "draft_mtp_ngram"
+                    elif "draft-mtp" in st_arg:
+                        active_spec_mode = "draft_mtp"
+                    elif "ngram-mod" in st_arg and ("draft" in st_arg or active_draft_path):
                         active_spec_mode = "draft_ngram"
                     elif "draft" in st_arg or active_draft_path:
                         active_spec_mode = "draft"
@@ -1823,6 +2027,8 @@ def get_llama_details(gpus=None) -> dict:
             "flash_attn": active_flash_attn,
             "hbm_turbo_q2": active_hbm_turbo_q2,
             "hip_graphs": active_hip_graphs,
+            "mmproj_path": active_mmproj,
+            "disable_mmproj": not bool(active_mmproj),
             "spec_mode": active_spec_mode,
             "draft_path": active_draft_path,
             "batch_preset": active_batch_preset,
@@ -2097,10 +2303,23 @@ def _handle_task_inner(task: dict, stream_cb=None):
                     )
                     if _mm_cands:
                         req_mmproj = _mm_cands[0]
+                if not req_mmproj:
+                    _m_low = (os.path.basename(mp) + " " + mp).lower()
+                    for _mm in get_collection_companions().get("mmprojs", []):
+                        _mm_base = str(_mm.get("name") or "").lower()
+                        if any(_fam in _mm_base and _fam in _m_low for _fam in ("qwen4", "qwen3.8", "qwen3.5", "qwen3", "muse", "gemma", "llama")):
+                            req_mmproj = _mm["path"]
+                            break
             if re.search(r"-00001-of-00002\.gguf$", mp, re.IGNORECASE):
                 p2_path = re.sub(r"-00001-of-00002\.gguf$", "-00002-of-00002.gguf", mp, flags=re.IGNORECASE)
-                chosen_ngram = req_ngram if (req_ngram and os.path.isfile(req_ngram)) else ""
-                if not chosen_ngram and not (os.path.isfile(p2_path) and os.path.getsize(p2_path) > 500 * 1024 * 1024):
+                chosen_ngram = ""
+                if req_ngram:
+                    ng_chk = validate_gguf_integrity(req_ngram)
+                    if not ng_chk.get("ok"):
+                        return {"ok": False, "message": f"File n-gram da chon bi loi/chua tai xong: {os.path.basename(req_ngram)} ({ng_chk.get('reason')}). Hay tai du file truoc khi chay!"}
+                    chosen_ngram = req_ngram
+                p2_chk = validate_gguf_integrity(p2_path)
+                if not chosen_ngram and not p2_chk.get("ok"):
                     comps = get_collection_companions().get("ngrams", [])
                     if comps:
                         chosen_ngram = comps[0]["path"]
@@ -2111,8 +2330,9 @@ def _handle_task_inner(task: dict, stream_cb=None):
                         os.symlink(chosen_ngram, p2_path)
                     except Exception as e:
                         return {"ok": False, "message": f"Khong the tao symlink 00002 -> {os.path.basename(chosen_ngram)}: {e}"}
-                if not (os.path.isfile(p2_path) and os.path.getsize(p2_path) > 500 * 1024 * 1024):
-                    return {"ok": False, "message": f"Thieu file dinh kem 00002 (bang n-gram Q8_0 hoac BF16) cho {os.path.basename(mp)}! Hay tai bang n-gram trong Kho Collection (ISTA-DASLab) truoc khi chay."}
+                p2_chk = validate_gguf_integrity(p2_path)
+                if not p2_chk.get("ok"):
+                    return {"ok": False, "message": f"File dinh kem 00002 cua {os.path.basename(mp)} khong hop le/bi thieu ({p2_chk.get('reason')})! Hay tai du bang n-gram trong Kho Collection truoc khi chay."}
 
             try:
                 compile_active_rules_for_model(os.path.basename(mp))
@@ -2147,9 +2367,9 @@ def _handle_task_inner(task: dict, stream_cb=None):
             eff_req_mode = req_mode if req_mode in VALID_GPU_MODES else load_gpu_policy()["gpu_mode"]
             req_ctx_int = int(raw_ctx) if raw_ctx and str(raw_ctx) not in ("0", "auto") else 0
 
-            pcie_bw_mode = str(payload.get("pcie_bw_mode") or "auto").strip().lower()
+            pcie_bw_mode = str(payload.get("pcie_bw_mode") or DEFAULT_PCIE_BW_MODE).strip().lower()
             if pcie_bw_mode not in VALID_PCIE_BW_MODES:
-                pcie_bw_mode = "auto"
+                pcie_bw_mode = DEFAULT_PCIE_BW_MODE
             gpus = get_gpus()
             sel_gpus, hip_vis, eff_mode = _resolve_gpu_selection(gpus, eff_req_mode, mp, req_ctx=req_ctx_int, req_kv=req_kv, use_total=False)
             def _parse_w(lk):
@@ -2166,8 +2386,21 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 sel_gpus, hip_vis, eff_mode = _resolve_gpu_selection(gpus, eff_req_mode, mp, req_ctx=req_ctx_int, req_kv=req_kv, use_total=False)
             want_fa = bool(payload["flash_attn"]) if payload.get("flash_attn") is not None else True
             eff_req_kv = req_kv if want_fa else "f16"
+            if eff_mode == "smart" and len(sel_gpus) == 1 and want_fa and not req_kv:
+                _p_try_f16 = calc_auto_vram_plan(mp, sel_gpus, req_ctx=raw_ctx or 0, req_ngl=raw_ngl or 0, req_kv="f16", use_total=False)
+                if _p_try_f16["est_vram_gb"] > _p_try_f16["vram_gb"] - 0.4:
+                    eff_req_kv = "q8_0"
             plan = calc_auto_vram_plan(mp, sel_gpus or gpus, req_ctx=raw_ctx or 0, req_ngl=raw_ngl or 0, req_kv=eff_req_kv, use_total=False, equal_split=(eff_mode == "equal"))
             ngl, ctx, kv, split_str = plan["ngl"], plan["ctx"], plan["kv"], plan["split_str"]
+            furnace_kv_note = ""
+            furnace_row_note = ""
+            if engine_mode == "gfx906_furnace":
+                if kv == "q4_0":
+                    kv = "q8_0"
+                    furnace_kv_note = "Tu nang KV q4_0 -> q8_0 (tranh loi HTTP 500 tren Furnace)"
+                if split_mode == "row" and len(sel_gpus or gpus) >= 2:
+                    split_mode = "layer"
+                    furnace_row_note = "Tu chuyen split-mode row -> layer (Furnace khong ho tro split buffers)"
             if not want_fa:
                 kv = "f16"
             num_gpus, free_vram_gb = plan["num_gpus"], plan["vram_gb"]
@@ -2199,8 +2432,7 @@ def _handle_task_inner(task: dict, stream_cb=None):
                     gpu_tag_v2 = f"{len(sel_indices)}x MI50 (Go Gateway GPU {gpu_list_str})"
                 else:
                     one_gpu = sel_indices[0]
-                    env_v2["HIP_VISIBLE_DEVICES"] = one_gpu
-                    env_v2["ROCR_VISIBLE_DEVICES"] = one_gpu
+                    env_v2.update(_gpu_visibility_env_pairs(one_gpu))
                     run_cmd_v2 = [
                         hbm_bin, "serve", "--model", mp,
                         "--listen", f"0.0.0.0:{port}", "--max-seq", str(max_seq_v2),
@@ -2240,7 +2472,8 @@ def _handle_task_inner(task: dict, stream_cb=None):
                     "-e", "HSA_ENABLE_SDMA=0",
                 ]
                 if hip_vis:
-                    d_cmd.extend(["-e", f"HIP_VISIBLE_DEVICES={hip_vis}", "-e", f"ROCR_VISIBLE_DEVICES={hip_vis}"])
+                    _g_env = _gpu_visibility_env_pairs(hip_vis)
+                    d_cmd.extend(["-e", f"ROCR_VISIBLE_DEVICES={_g_env['ROCR_VISIBLE_DEVICES']}", "-e", f"HIP_VISIBLE_DEVICES={_g_env['HIP_VISIBLE_DEVICES']}"])
                 d_cmd.extend([
                     VLLM_DOCKER_IMAGE,
                     "vllm", "serve", f"/models/{m_file}",
@@ -2315,8 +2548,7 @@ def _handle_task_inner(task: dict, stream_cb=None):
             else:
                 env["GGML_CUDA_DISABLE_GRAPHS"] = "1"
             if hip_vis:
-                env["HIP_VISIBLE_DEVICES"] = hip_vis
-                env["ROCR_VISIBLE_DEVICES"] = hip_vis
+                env.update(_gpu_visibility_env_pairs(hip_vis))
             if eff_pcie_bw == "x4" or pcie_sync.get("active"):
                 env["NCCL_P2P_DISABLE"] = "1"
             else:
@@ -2341,7 +2573,7 @@ def _handle_task_inner(task: dict, stream_cb=None):
             if not is_cpu_only:
                 _set_hbm2_dpm_level("auto")
             dpm_high_ok = False
-            tiered_req = _norm_tiered_cache_mode(payload.get("tiered_cache_mode", "off"))
+            tiered_req = _norm_tiered_cache_mode(payload.get("tiered_cache_mode") if payload.get("tiered_cache_mode") is not None else "auto")
             tiered_auto = {"mode": "off", "auto_triggered": False, "trigger_reason": "", "perf_warning": ""}
             if not is_cpu_only:
                 tiered_auto = auto_resolve_tiered_cache(tiered_req, plan["model_gb"], plan["kv_gb"], free_vram_gb, num_gpus=num_gpus)
@@ -2397,6 +2629,8 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 if use_spec and msv2["spec_mode"] != "off":
                     eff_use_draft = (spec_override is None) and msv2["use_draft"] and bool(msv2["draft_path"])
                     eff_spec_arg = "ngram-mod" if spec_override == "ngram_mod" else msv2["spec_type_arg"]
+                    if "draft-mtp" in (eff_spec_arg or "") and not _bin_supports_flag(engine_bin, "draft-mtp", env):
+                        eff_spec_arg = "ngram-mod"
                     if eff_use_draft and _bin_supports_flag(engine_bin, "--model-draft", env):
                         cmd_list.extend(["--model-draft", msv2["draft_path"]])
                         if not is_cpu_only and _bin_supports_flag(engine_bin, "-ngld", env):
@@ -2407,6 +2641,8 @@ def _handle_task_inner(task: dict, stream_cb=None):
                             cmd_list.extend(["--spec-draft-n-min", str(msv2.get("draft_min", 1))])
                         if msv2.get("draft_p_min") and _bin_supports_flag(engine_bin, "--spec-draft-p-min", env):
                             cmd_list.extend(["--spec-draft-p-min", str(msv2["draft_p_min"])])
+                    elif "draft-mtp" in (eff_spec_arg or "") and _bin_supports_flag(engine_bin, "--spec-draft-n-max", env):
+                        cmd_list.extend(["--spec-draft-n-max", str(msv2.get("draft_max", 3))])
                     if eff_spec_arg and _bin_supports_flag(engine_bin, "--spec-type", env):
                         cmd_list.extend(["--spec-type", eff_spec_arg])
                     if "ngram-mod" in (eff_spec_arg or ""):
@@ -2428,8 +2664,19 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 cmd_list.extend(["--host", "0.0.0.0", "--port", str(port)])
                 return cmd_list
 
+            _wait_port_free(port, timeout_s=10.0)
             state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa), env, port, wait_s=11.0)
             retry_note = ""
+            if furnace_kv_note:
+                retry_note += f" | {furnace_kv_note}"
+            if furnace_row_note:
+                retry_note += f" | {furnace_row_note}"
+            if state == "crashed" and split_mode == "row" and "does not support split buffers" in (crash_log or "").lower():
+                split_mode = "layer"
+                cleanup_conflicting_controllers(stop_llama=True, port=port)
+                _wait_port_free(port, timeout_s=10.0)
+                state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa), env, port, wait_s=11.0)
+                retry_note += " | Tu ha split-mode row -> layer (device khong ho tro split buffers)"
             if state == "crashed" and msv2["use_draft"] and any(k in (crash_log or "").lower() for k in ("spec", "draft", "ngram", "incompatible", "vocab", "invalid argument")):
                 cleanup_conflicting_controllers(stop_llama=True, port=port)
                 state, rc, crash_log = _probe_llama_start(_build_cmd(split_str, kv, ctx, ngl, want_fa, spec_override="ngram_mod"), env, port, wait_s=11.0)
@@ -2486,6 +2733,10 @@ def _handle_task_inner(task: dict, stream_cb=None):
 
             if state == "crashed":
                 return {"ok": False, "message": f"Model {os.path.basename(mp)} bi crash (exit={rc}, GPU={hip_vis or 'all'}, {num_gpus}x MI50, -ngl {ngl} -c {ctx} -ctk {kv} --tensor-split {split_str})!\n{get_logs(15)}"}
+            if not is_cpu_only:
+                _boot_log_low = (get_logs(20) or "").lower()
+                if "no rocm-capable device" in _boot_log_low or "no usable gpu found" in _boot_log_low:
+                    return {"ok": False, "message": f"[LOI] llama-server khong nhan duoc GPU MI50 (dang roi ve CPU ~10 tok/s, GPU={hip_vis or 'all'})!\n{get_logs(12)}"}
             _, running_m = get_llama_info()
             if running_m and running_m != os.path.basename(mp):
                 return {"ok": False, "message": f"Model dang chay la {running_m}, khong phai {os.path.basename(mp)}!\n{get_logs(10)}"}
@@ -2584,16 +2835,18 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 "flash_attn": payload.get("flash_attn", True),
                 "hbm_turbo_q2": payload.get("hbm_turbo_q2", True),
                 "hip_graphs": payload.get("hip_graphs", True),
-                "spec_mode": _norm_spec_mode(payload.get("spec_mode", "off")),
+                "disable_mmproj": bool(payload.get("disable_mmproj", False)),
+                "spec_mode": _norm_spec_mode(payload.get("spec_mode") if payload.get("spec_mode") is not None else "auto", default="auto"),
                 "draft_path": str(payload.get("draft_path", "") or "").strip(),
                 "batch_preset": _norm_batch_preset(payload.get("batch_preset", "auto")),
-                "tiered_cache_mode": _norm_tiered_cache_mode(payload.get("tiered_cache_mode", "off")),
+                "tiered_cache_mode": _norm_tiered_cache_mode(payload.get("tiered_cache_mode") if payload.get("tiered_cache_mode") is not None else "auto"),
                 "engine_mode": eng_m,
                 "boot_delay_sec": delay_s,
+                "pcie_bw_mode": str(payload.get("pcie_bw_mode") or cur_def.get("pcie_bw_mode") or DEFAULT_PCIE_BW_MODE).strip().lower(),
             })
             if not want_en:
                 return {"ok": True, "default_model": saved, "message": f"Da TAT tu dong nap mo hinh mac dinh khi mo may (giu thoi gian cho: {delay_s}s)."}
-            return {"ok": True, "default_model": saved, "message": f"Da BAT mac dinh '{saved['model_name']}' (Cho {delay_s}s sau khi nhan card | Mode: {eng_m} | Ctx: {saved['ctx_size'] or 'Auto'})!"}
+            return {"ok": True, "default_model": saved, "message": f"Da BAT mac dinh '{saved['model_name']}' (Cho {delay_s}s sau khi nhan card | Mode: {eng_m} | Ctx: {saved['ctx_size'] or 'Auto'} | Vision: {'TAT' if saved.get('disable_mmproj') else 'BAT'})!"}
 
         if cmd == "clear_default_model":
             cur_def = load_default_model_cfg()
@@ -2670,19 +2923,77 @@ def _handle_task_inner(task: dict, stream_cb=None):
             confirm_txt = str(payload.get("confirm", "") or "").strip()
             sched_date = str(payload.get("sched_date", "") or "").strip()
             sched_time = str(payload.get("sched_time", "") or "").strip()
+            bundle_comp = bool(payload.get("bundle_companions", True))
             if confirm_txt.lower() != "yes":
                 return {"ok": False, "message": "Bat buoc nhap xac nhan 'yes' truoc khi tai model!"}
             if not url:
                 return {"ok": False, "message": "Link tai model dang trong."}
             dirs = load_model_dirs()
-            target_dir = str(payload.get("target_dir") or "").strip() or (dirs[0] if dirs else os.path.join(HOME, "models"))
+            base_dir = dirs[0] if dirs else os.path.join(HOME, "models")
+            target_dir = str(payload.get("target_dir") or "").strip() or base_dir
+            repo_id, hf_rfn = extract_hf_repo_from_url(url)
+            auto_req_files = []
+            opt_hints = []
+            if bundle_comp and repo_id and hf_rfn:
+                try:
+                    bundle = inspect_hf_repo_bundle(repo_id)
+                    v_match = next(
+                        (v for v in (bundle.get("variants") or [])
+                         if v.get("rfilename", "").lower() == hf_rfn.lower()
+                         or v.get("basename", "").lower() == os.path.basename(hf_rfn).lower()),
+                        None,
+                    )
+                    if v_match:
+                        if v_match.get("split_shards") or v_match.get("needs_ngram"):
+                            repo_folder = re.sub(r"[^a-zA-Z0-9._-]+", "_", repo_id.split("/")[-1]).strip("_") or "HF_Model"
+                            if not payload.get("target_dir"):
+                                target_dir = os.path.join(base_dir, repo_folder)
+                        for sh in (v_match.get("split_shards") or []):
+                            auto_req_files.append({"url": sh["url"], "filename": sh["basename"], "size_gb": sh.get("size_gb", 0), "post_symlinks": []})
+                        if v_match.get("needs_ngram") and (bundle.get("ngram_files") or []):
+                            ng_list = bundle["ngram_files"]
+                            ng_pick = next((x for x in ng_list if "bf16" in x["basename"].lower()), ng_list[0])
+                            auto_req_files.append({
+                                "url": ng_pick["url"],
+                                "filename": ng_pick["basename"],
+                                "size_gb": ng_pick.get("size_gb", 0),
+                                "post_symlinks": [v_match["ngram_symlink_name"]] if v_match.get("ngram_symlink_name") else [],
+                            })
+                        for dr in (bundle.get("draft_files") or []):
+                            opt_hints.append(f"Draft/DFlash: {dr['basename']} ({dr.get('size_gb', 0)} GB)")
+                        for mm in (bundle.get("optional_files") or []):
+                            opt_hints.append(f"Vision: {mm['basename']} ({mm.get('size_gb', 0)} GB)")
+                except Exception:
+                    pass
             try:
                 it = add_download_schedule(url, target_dir, custom_fn, hf_tok, sched_date, sched_time, confirm_txt)
+                added_comp = []
+                for cf in auto_req_files:
+                    cf_path = os.path.join(target_dir, cf["filename"])
+                    if os.path.isfile(cf_path) and validate_gguf_integrity(cf_path).get("ok"):
+                        for sym_name in (cf.get("post_symlinks") or []):
+                            sym_path = os.path.join(target_dir, sym_name)
+                            if not os.path.exists(sym_path):
+                                try:
+                                    os.symlink(cf_path, sym_path)
+                                except Exception:
+                                    pass
+                        continue
+                    cit = add_download_schedule(cf["url"], target_dir, cf["filename"], hf_tok, sched_date, sched_time, confirm_txt, post_symlinks=cf.get("post_symlinks") or [])
+                    added_comp.append(f"{cit['filename']} ({cf.get('size_gb', 0)} GB)")
             except Exception as e:
                 return {"ok": False, "message": str(e)}
+            notes = []
+            if added_comp:
+                notes.append(f"DA TU DONG KEM THEO {len(added_comp)} file bat buoc: {', '.join(added_comp)}")
+            elif re.search(r"-00001-of-\d{5}\.gguf$", it["filename"], re.IGNORECASE) and not bundle_comp:
+                notes.append("CANH BAO: Ban da tat tu tai file kem theo — nho tai du shard 00002 / bang n-gram!")
+            if opt_hints:
+                notes.append(f"File tuy chon co san trong repo (dung tab Kho Collections neu muon tai kem): {'; '.join(opt_hints[:3])}")
+            note_txt = (" | " + " | ".join(notes)) if notes else ""
             if it.get("scheduled_at"):
-                return {"ok": True, "message": f"Da luu lich tai '{it['filename']}' luc {it['scheduled_at']} vao ~/.mi50_download_schedule.json (tu noi tiep neu mat dien)!"}
-            return {"ok": True, "message": f"Da them '{it['filename']}' vao hang doi tai ngay (luu ~/.mi50_download_schedule.json, tu noi tiep neu mat dien)..."}
+                return {"ok": True, "message": f"Da luu lich tai '{it['filename']}' luc {it['scheduled_at']} vao ~/.mi50_download_schedule.json (tu noi tiep neu mat dien)!{note_txt}"}
+            return {"ok": True, "message": f"Da them '{it['filename']}' vao hang doi tai ngay (luu ~/.mi50_download_schedule.json, tu noi tiep neu mat dien)...{note_txt}"}
 
         if cmd == "download_schedule_action":
             return update_download_schedule_action(
@@ -2860,6 +3171,25 @@ def _handle_task_inner(task: dict, stream_cb=None):
                 return r_cl
             except Exception as e:
                 return {"ok": False, "message": str(e)}
+
+        if cmd == "codemode_set_config":
+            mode = str(payload.get("mode") or "auto").strip().lower()
+            if mode not in ("auto", "opt_in", "off"):
+                mode = "auto"
+            strategy = str(payload.get("strategy") or "auto").strip().lower()
+            if strategy not in ("auto", "two_step", "direct_sdk", "direct_return"):
+                strategy = "auto"
+            effort = str(payload.get("reasoning_effort") or "low").strip().lower()
+            if effort not in ("low", "high", "xhigh"):
+                effort = "low"
+            enabled = bool(payload.get("enabled", mode != "off")) and mode != "off"
+            cfg_p = os.path.join(HOME, ".mi50_codemode_config.json")
+            try:
+                open(cfg_p, "w", encoding="utf-8").write(json.dumps({"enabled": enabled, "mode": mode, "strategy": strategy, "reasoning_effort": effort}, indent=2))
+            except Exception as e:
+                return {"ok": False, "message": f"Khong luu duoc cau hinh Code Mode: {e}"}
+            st = load_codemode_status()
+            return {"ok": True, "codemode": st, "message": f"Da cap nhat Code Mode: {'BAT' if enabled else 'TAT'} (mode={mode}, strategy={strategy})."}
 
         if cmd == "hf_bundle_download":
             confirm_txt = str(payload.get("confirm", "") or "").strip()

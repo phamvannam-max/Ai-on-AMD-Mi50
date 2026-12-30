@@ -602,6 +602,14 @@ DASH_HTML = r"""<!DOCTYPE html>
           <div id="gpuList" class="grid2">Chua co du lieu tu Ubuntu...</div>
         </div>
 
+        <div class="card">
+          <h2>
+            <span>Log Server llama.cpp truc tiep <span id="hubLogLineBadge" style="font-size:11px;font-weight:600;color:#7dd3fc;">(5 dong moi nhat &mdash; Tu dong an du lieu cu)</span></span>
+            <button id="btnToggleHubLog" type="button" class="bs" style="padding:3px 10px;font-size:11.5px;border:1px solid #38bdf8;color:#7dd3fc;" onclick="toggleHubLogExpand()">Xem day du</button>
+          </h2>
+          <pre id="hubLogBox" style="background:#1e1f22;border:1px solid var(--bd);border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.45;max-height:105px;overflow:hidden;color:#dbdee1;margin:0;white-space:pre-wrap;">Dang tai log...</pre>
+        </div>
+
         <div class="card admin-only">
           <h2><span>Che do phan bo GPU MI50</span><code id="gpuModeSummary" style="color:#7dd3fc;">1. Tu dong (Mac dinh)</code></h2>
           <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;">
@@ -724,10 +732,20 @@ DASH_HTML = r"""<!DOCTYPE html>
                       <span class="ios-sw"><input id="specDecodeSw" type="checkbox" checked onchange="onSpecDecodeToggle('main',this)"><span class="ios-slider"></span></span>
                       <span id="lblSpecDecode" class="ios-st on">BAT</span>
                     </label>
-                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #38bdf8;border-radius:999px;background:rgba(56,189,248,.14);" title="Tu duy phan tang HBM2 LRU + RAM/NVMe (Ap dung cho MOI model MoE &amp; Dense)">
+                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #38bdf8;border-radius:999px;background:rgba(56,189,248,.14);" title="Tu duy phan tang HBM2 LRU + RAM/NVMe (Mac dinh BAT Auto: Full HBM2 khi du VRAM, tu bao ve RAM/NVMe khi tran)">
                       <span style="color:#7dd3fc;font-weight:700;font-size:11.5px;">Tiered Cache (MoE/Dense)</span>
-                      <span class="ios-sw"><input id="tieredCacheSw" type="checkbox" onchange="onTieredCacheToggle('main',this)"><span class="ios-slider"></span></span>
-                      <span id="lblTieredCache" class="ios-st">TAT</span>
+                      <span class="ios-sw"><input id="tieredCacheSw" type="checkbox" checked onchange="onTieredCacheToggle('main',this)"><span class="ios-slider"></span></span>
+                      <span id="lblTieredCache" class="ios-st on">BAT</span>
+                    </label>
+                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #06b6d4;border-radius:999px;background:rgba(6,182,212,.14);" title="Tu dong nap file Vision (mmproj) cung thu muc hoac cung ho model de doc anh (Mac dinh BAT)">
+                      <span style="color:#67e8f9;font-weight:700;font-size:11.5px;">Vision (mmproj)</span>
+                      <span class="ios-sw"><input id="visionSw" type="checkbox" checked onchange="document.getElementById('lblVision').innerText=this.checked?'BAT':'TAT';document.getElementById('lblVision').className='ios-st'+(this.checked?' on':'');"><span class="ios-slider"></span></span>
+                      <span id="lblVision" class="ios-st on">BAT</span>
+                    </label>
+                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #22c55e;border-radius:999px;background:rgba(34,197,94,.14);" title="Bat/Tat Code Mode (Deno Sandbox + Proxy :8090) dong bo voi #api-harness-hermes">
+                      <span style="color:#86efac;font-weight:700;font-size:11.5px;">Code Mode</span>
+                      <span class="ios-sw"><input id="cmQuickSw" type="checkbox" checked onchange="toggleCodeModeQuick(this)"><span class="ios-slider"></span></span>
+                      <span id="lblCmQuick" class="ios-st on">BAT</span>
                     </label>
                     <span id="engActivePill" class="badge on" style="font-size:11px;">Mode 1: Upstream (Mac dinh)</span>
                   </div>
@@ -740,6 +758,8 @@ DASH_HTML = r"""<!DOCTYPE html>
                     <option value="ngram_simple">2. Prompt-Lookup nhe (ngram-simple &mdash; 0 VRAM)</option>
                     <option value="draft">3. Draft Model (.gguf nho / DFlash-2 &mdash; +377% Code, +52% Chat)</option>
                     <option value="draft_ngram">4. Combo Draft + Prompt-Lookup (DFlash-2 + ngram-mod &mdash; toi 120 tok/s!)</option>
+                    <option value="draft_mtp">5. Native MTP (Qwen4 blk.40.nextn &mdash; +30% Chat tu nhien, 0 MB tai them)</option>
+                    <option value="draft_mtp_ngram">6. Combo MTP + ngram-mod (Qwen4: +30% Chat &amp; +300% Code!)</option>
                   </select>
                   <select id="specDraftSel" style="flex:1;min-width:200px;display:none;" title="Chon file Draft Model (.gguf nho / dflash-*.gguf)">
                     <option value="">-- Khong chon Draft Model --</option>
@@ -750,7 +770,7 @@ DASH_HTML = r"""<!DOCTYPE html>
                     <option value="xl">Batch: Lon XL (4096/1024)</option>
                   </select>
                 </div>
-                <div id="tieredCacheOptRow" class="row" style="display:none;margin-bottom:6px;padding:7px 9px;border-radius:6px;border:1px dashed #38bdf8;background:#2b2d31;">
+                <div id="tieredCacheOptRow" class="row" style="display:flex;margin-bottom:6px;padding:7px 9px;border-radius:6px;border:1px dashed #38bdf8;background:#2b2d31;">
                   <span style="font-size:11.5px;color:#7dd3fc;font-weight:700;">Chien luoc Tiered Cache (Moi Model):</span>
                   <select id="tieredCacheModeSel" style="flex:1;min-width:240px;">
                     <option value="auto" selected>1. Auto HBM2 LRU (MoE &amp; Dense &mdash; Tu phan tang RAM/NVMe neu vuot VRAM)</option>
@@ -839,8 +859,8 @@ DASH_HTML = r"""<!DOCTYPE html>
               </label>
               <label style="font-size:12px;color:#7dd3fc;font-weight:700;margin-left:auto;">PCIe dong bo:
                 <select id="pcieBwSel" style="min-width:240px;margin-left:4px;" onchange="updatePcieBwNotice('pcieBwSel','pcieBwNotice')">
-                  <option value="auto" selected>Tu dong lay khe thap nhat (Khuyen dung)</option>
-                  <option value="x16">PCIe x16 (Full toc do)</option>
+                  <option value="x16" selected>PCIe x16 (Full toc do &mdash; Mac dinh)</option>
+                  <option value="auto">Tu dong lay khe thap nhat (An toan neu lech khe)</option>
                   <option value="x8">PCIe x8 (Dong bo chung)</option>
                   <option value="x4">PCIe x4 (Khi cam card khe x4 / riser)</option>
                 </select>
@@ -848,11 +868,6 @@ DASH_HTML = r"""<!DOCTYPE html>
             </div>
             <div id="pcieBwNotice" style="margin-top:6px;padding:7px 9px;border-radius:6px;border:1px solid var(--bd);background:#2b2d31;font-size:11.5px;line-height:1.55;color:#dbdee1;"></div>
           </div>
-        </div>
-
-        <div class="card">
-          <h2><span>Log Server llama.cpp truc tiep</span></h2>
-          <pre id="hubLogBox" style="background:#1e1f22;border:1px solid var(--bd);border-radius:8px;padding:10px;font-size:12px;max-height:220px;overflow:auto;color:#dbdee1;margin:0;white-space:pre-wrap;">Dang tai log...</pre>
         </div>
       </section>
 
@@ -1034,10 +1049,20 @@ DASH_HTML = r"""<!DOCTYPE html>
                       <span class="ios-sw"><input id="defSpecDecodeSw" type="checkbox" checked onchange="onSpecDecodeToggle('def',this)"><span class="ios-slider"></span></span>
                       <span id="lblDefSpecDecode" class="ios-st on">BAT</span>
                     </label>
-                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #38bdf8;border-radius:999px;background:rgba(56,189,248,.14);" title="Tu duy phan tang HBM2 LRU + RAM/NVMe (Ap dung cho MOI model MoE &amp; Dense)">
+                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #38bdf8;border-radius:999px;background:rgba(56,189,248,.14);" title="Tu duy phan tang HBM2 LRU + RAM/NVMe (Mac dinh BAT Auto: Full HBM2 khi du VRAM, tu bao ve RAM/NVMe khi tran)">
                       <span style="color:#7dd3fc;font-weight:700;font-size:11.5px;">Tiered Cache (MoE/Dense)</span>
-                      <span class="ios-sw"><input id="defTieredCacheSw" type="checkbox" onchange="onTieredCacheToggle('def',this)"><span class="ios-slider"></span></span>
-                      <span id="lblDefTieredCache" class="ios-st">TAT</span>
+                      <span class="ios-sw"><input id="defTieredCacheSw" type="checkbox" checked onchange="onTieredCacheToggle('def',this)"><span class="ios-slider"></span></span>
+                      <span id="lblDefTieredCache" class="ios-st on">BAT</span>
+                    </label>
+                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #06b6d4;border-radius:999px;background:rgba(6,182,212,.14);" title="Tu dong nap file Vision (mmproj) cung thu muc hoac cung ho model khi Boot (Mac dinh BAT)">
+                      <span style="color:#67e8f9;font-weight:700;font-size:11.5px;">Vision (mmproj)</span>
+                      <span class="ios-sw"><input id="defVisionSw" type="checkbox" checked onchange="document.getElementById('lblDefVision').innerText=this.checked?'BAT':'TAT';document.getElementById('lblDefVision').className='ios-st'+(this.checked?' on':'');"><span class="ios-slider"></span></span>
+                      <span id="lblDefVision" class="ios-st on">BAT</span>
+                    </label>
+                    <label class="ios-wrap" style="padding:3px 9px;border:1px solid #22c55e;border-radius:999px;background:rgba(34,197,94,.14);" title="Bat/Tat Code Mode (Deno Sandbox + Proxy :8090) dong bo khi Boot &amp; #api-harness-hermes">
+                      <span style="color:#86efac;font-weight:700;font-size:11.5px;">Code Mode</span>
+                      <span class="ios-sw"><input id="defCmQuickSw" type="checkbox" checked onchange="toggleCodeModeQuick(this)"><span class="ios-slider"></span></span>
+                      <span id="lblDefCmQuick" class="ios-st on">BAT</span>
                     </label>
                     <span id="defEngActivePill" class="badge on" style="font-size:11px;">Mode 1: Upstream (Mac dinh)</span>
                   </div>
@@ -1050,6 +1075,8 @@ DASH_HTML = r"""<!DOCTYPE html>
                     <option value="ngram_simple">2. Prompt-Lookup nhe (ngram-simple &mdash; 0 VRAM)</option>
                     <option value="draft">3. Draft Model (.gguf nho / DFlash-2 &mdash; +377% Code, +52% Chat)</option>
                     <option value="draft_ngram">4. Combo Draft + Prompt-Lookup (DFlash-2 + ngram-mod &mdash; toi 120 tok/s!)</option>
+                    <option value="draft_mtp">5. Native MTP (Qwen4 blk.40.nextn &mdash; +30% Chat tu nhien, 0 MB tai them)</option>
+                    <option value="draft_mtp_ngram">6. Combo MTP + ngram-mod (Qwen4: +30% Chat &amp; +300% Code!)</option>
                   </select>
                   <select id="defSpecDraftSel" style="flex:1;min-width:200px;display:none;" title="Chon file Draft Model (.gguf nho / dflash-*.gguf)">
                     <option value="">-- Khong chon Draft Model --</option>
@@ -1060,7 +1087,7 @@ DASH_HTML = r"""<!DOCTYPE html>
                     <option value="xl">Batch: Lon XL (4096/1024)</option>
                   </select>
                 </div>
-                <div id="defTieredCacheOptRow" class="row" style="display:none;margin-bottom:6px;padding:7px 9px;border-radius:6px;border:1px dashed #38bdf8;background:#2b2d31;">
+                <div id="defTieredCacheOptRow" class="row" style="display:flex;margin-bottom:6px;padding:7px 9px;border-radius:6px;border:1px dashed #38bdf8;background:#2b2d31;">
                   <span style="font-size:11.5px;color:#7dd3fc;font-weight:700;">Chien luoc Tiered Cache (Moi Model):</span>
                   <select id="defTieredCacheModeSel" style="flex:1;min-width:240px;">
                     <option value="auto" selected>1. Auto HBM2 LRU (MoE &amp; Dense &mdash; Tu phan tang RAM/NVMe neu vuot VRAM)</option>
@@ -1148,8 +1175,8 @@ DASH_HTML = r"""<!DOCTYPE html>
               </label>
               <label style="font-size:12px;color:#7dd3fc;font-weight:700;margin-left:auto;">PCIe dong bo:
                 <select id="defPcieBwSel" style="min-width:240px;margin-left:4px;" onchange="updatePcieBwNotice('defPcieBwSel','defPcieBwNotice')">
-                  <option value="auto" selected>Tu dong lay khe thap nhat (Khuyen dung)</option>
-                  <option value="x16">PCIe x16 (Full toc do)</option>
+                  <option value="x16" selected>PCIe x16 (Full toc do &mdash; Mac dinh)</option>
+                  <option value="auto">Tu dong lay khe thap nhat (An toan neu lech khe)</option>
                   <option value="x8">PCIe x8 (Dong bo chung)</option>
                   <option value="x4">PCIe x4 (Khi cam card khe x4 / riser)</option>
                 </select>
@@ -1173,7 +1200,10 @@ DASH_HTML = r"""<!DOCTYPE html>
             <div><input id="dlDateInp" placeholder="Hen ngay tai (yyyy/mm/dd - de trong = tai ngay)"></div>
             <div><input id="dlTimeInp" placeholder="Hen gio tai (hh/mm - vd: 23/30)"></div>
             <div><input id="dlConfirmYesInp" placeholder="Nhap chuoi xac nhan: yes"></div>
-            <div class="row"><button class="bo" type="button" onclick="downloadModelRemote()">Tai ngay / Dat lich tai (.gguf)</button></div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#4ade80;cursor:pointer;"><input id="dlBundleCompanionsChk" type="checkbox" checked style="width:auto;"> Tu tai du file kem theo (shard 00002 / bang n-gram)</label>
+              <button class="bo" type="button" onclick="downloadModelRemote()">Tai ngay / Dat lich tai (.gguf)</button>
+            </div>
           </div>
           <div class="bar" id="dlBarWrap" style="display:none;margin-top:8px;"><div class="fill" id="dlBarFill" style="width:0%;"></div></div>
           <div id="dlStatusMsg" style="font-size:12px;color:#fbbf24;margin-top:6px;"></div>
@@ -1402,6 +1432,31 @@ DASH_HTML = r"""<!DOCTYPE html>
               <button class="bd" type="button" style="padding:3px 9px;font-size:11px;" onclick="clearHarness2LessonsRemote()">Xoa so bai hoc</button>
             </div>
             <div id="h2LessonsTableBox" style="overflow-x:auto;font-size:12px;color:var(--mu);">Chua co bai hoc nao duoc ghi nhan.</div>
+          </div>
+        </div>
+
+        <div class="card admin-only" style="border-color:#22c55e;">
+          <h2><span>Code Mode &mdash; Deno Sandbox + Proxy noi bo :8090</span><span id="cmStatusBadge" class="badge off">CHUA BAT</span></h2>
+          <div style="font-size:12px;color:#b5bac1;line-height:1.55;margin-bottom:8px;">
+            Giam 75&ndash;95% thoi gian xu ly API JSON lon bang cach loc du lieu ngay tren CPU Xeon bang <b>Deno</b> truoc khi dua vao GPU MI50. Proxy noi bo <code>127.0.0.1:8090</code> tu chen API Key that &mdash; <b>khong bao gio</b> cham cong quan tri <code>:8000</code> hay ghi de tool rieng cua DeepSeek Harness.
+          </div>
+          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;">
+            <label class="ios-wrap" style="padding:3px 9px;border:1px solid #22c55e;border-radius:999px;background:rgba(34,197,94,0.10);">
+              <span class="ios-sw"><input id="cmEnableSw" type="checkbox" checked onchange="saveCodeModeCfg()"><span class="ios-sl"></span></span>
+              <span id="lblCmEnable" class="ios-st on">BAT</span>
+            </label>
+            <select id="cmModeSel" style="min-width:250px;" onchange="saveCodeModeCfg()">
+              <option value="auto" selected>Auto (Tu kich hoat khi khong co tools Harness &amp; khop service)</option>
+              <option value="opt_in">Opt-in (Chi chay khi goi model="local-gguf-codemode")</option>
+              <option value="off">Off (Tat hoan toan Code Mode)</option>
+            </select>
+            <select id="cmStrategySel" style="min-width:220px;" onchange="saveCodeModeCfg()">
+              <option value="auto" selected>Chien luoc: Auto (&le;8 svc &rarr; direct_sdk)</option>
+              <option value="direct_return">direct_return (1 luot LLM — nhanh nhat)</option>
+              <option value="direct_sdk">direct_sdk (2 luot LLM — gon &amp; tu nhien)</option>
+              <option value="two_step">two_step (search + exec — &gt;8 service)</option>
+            </select>
+            <span id="cmInfoTxt" style="font-size:12px;color:#94a3b8;"></span>
           </div>
         </div>
       </section>
@@ -1805,6 +1860,7 @@ async function chatSend(override) {
     const _chREl = document.getElementById('chReasonSel');
     let _rV = (_chREl && _chREl.value) ? _chREl.value.trim() : (((document.getElementById('reasonSel') || {}).value || 'low').trim());
 
+    const _reqJobId = 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
     const _doChatFetch = async (rLevel) => {
       const reqObj = {
         model: 'local', messages: CH.hist.slice(-20), max_tokens: 8192, stream: true,
@@ -1818,13 +1874,41 @@ async function chatSend(override) {
       }
       return fetch('/v1/chat/completions', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + chKey},
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + chKey, 'X-MI50-Job-Id': _reqJobId},
         signal: CH.ctrl.signal,
         body: JSON.stringify(reqObj)
       });
     };
 
-    let r = await _doChatFetch(_rV);
+    const _doChatFetchRetry502 = async (rLevel) => {
+      let lastResp = null;
+      let lastErr = null;
+      for (let att = 0; att < 3; att++) {
+        try {
+          const resp = await _doChatFetch(rLevel);
+          if ([502, 503, 524, 530].includes(resp.status) && att < 2) {
+            lastResp = resp;
+            wait.textContent = `Cloudflare HTTP ${resp.status} — tu dong ket noi lai & dong bo RAM (${att + 1}/2)...`;
+            await new Promise(res => setTimeout(res, 3000));
+            continue;
+          }
+          return resp;
+        } catch (fe) {
+          if (fe && fe.name === 'AbortError') throw fe;
+          lastErr = fe;
+          if (att < 2) {
+            wait.textContent = `Mang chon cho — tu dong thu lai & dong bo RAM (${att + 1}/2)...`;
+            await new Promise(res => setTimeout(res, 3000));
+            continue;
+          }
+          throw fe;
+        }
+      }
+      if (lastResp) return lastResp;
+      throw lastErr || new Error('Loi ket noi Cloudflare 502');
+    };
+
+    let r = await _doChatFetchRetry502(_rV);
     if (r.status === 401) { window.location = '/login'; return; }
     if (!r.ok) {
       let msg = 'HTTP ' + r.status;
@@ -1837,7 +1921,7 @@ async function chatSend(override) {
         const rsEl = document.getElementById('reasonSel');
         if (rsEl && fbLevel !== 'auto' && Array.from(rsEl.options).some(o => o.value === fbLevel)) rsEl.value = fbLevel;
         autoReasonNote = `[Tu dong doi Level "${_rV}" -> "${fbLevel}"${supList.length ? ' (model chi ho tro: ' + supList.join(', ') + ')' : ''}]`;
-        r = await _doChatFetch(fbLevel);
+        r = await _doChatFetchRetry502(fbLevel);
         if (r.status === 401) { window.location = '/login'; return; }
         if (!r.ok) {
           let msg2 = 'HTTP ' + r.status;
@@ -2276,14 +2360,14 @@ function _evalAutoTieredCache(scope, m, sp, ctxVal, totalVram) {
     }
   } else {
     if (TIERED_MANUAL_SIG[scope] !== sig) {
-      _setTieredCacheUi(scope, 'off', true);
+      _setTieredCacheUi(scope, 'auto', true);
     }
     if (box) {
       box.style.display = 'block';
       box.style.border = '1px solid rgba(35,165,90,0.45)';
       box.style.background = 'rgba(35,165,90,0.10)';
       box.style.color = '#86efac';
-      box.innerHTML = `&#9989; <b>Du VRAM GPU</b> (Du toan ~${totalNeedGb.toFixed(1)} / ${totalVram.toFixed(1)} GB cho Context ${Math.round(selCtx/1024)}K) &mdash; Tu dong <b>TAT Tiered Cache</b> de chay 100% HBM2 dat toc do tok/s toi da.`;
+      box.innerHTML = `&#9989; <b>Du VRAM GPU</b> (Du toan ~${totalNeedGb.toFixed(1)} / ${totalVram.toFixed(1)} GB cho Context ${Math.round(selCtx/1024)}K) &mdash; <b>Tiered Cache [AUTO]</b> dang bat san de bao ve OOM va chay <b>100% Full HBM2</b> dat toc do tok/s toi da.`;
     }
   }
 }
@@ -2339,8 +2423,7 @@ function _populateDraftSelectors() {
       o.text = `${tag}${d.name} (${d.size_gb}G)`;
       sel.appendChild(o);
     });
-    if (prev && allDrafts.some(d => d.path === prev)) sel.value = prev;
-    else if (!prev && allDrafts.length === 1) sel.value = allDrafts[0].path;
+    if (prev && allDrafts.some(x => x.path === prev)) sel.value = prev;
   });
 }
 function _getSpecDecodePayload(scope) {
@@ -2394,6 +2477,41 @@ function selectEngineMode(mode, el) {
     pill.innerText = ENGINE_MODE_TITLES[ACTIVE_ENGINE_MODE] || ACTIVE_ENGINE_MODE;
     pill.className = 'badge ' + (ACTIVE_ENGINE_MODE === 'rocm_gfx906' ? 'on' : 'warn');
   }
+}
+let HUB_LOG_EXPANDED = false;
+let LAST_HUB_LOG_RAW = '';
+function _renderHubLogs(rawLogs) {
+  if (rawLogs !== undefined) LAST_HUB_LOG_RAW = String(rawLogs || '');
+  const el = document.getElementById('hubLogBox');
+  const bd = document.getElementById('hubLogLineBadge');
+  const btn = document.getElementById('btnToggleHubLog');
+  if (!el) return;
+  const allLines = LAST_HUB_LOG_RAW.split(/\r?\n/).filter(l => l.trim().length > 0);
+  if (!allLines.length) {
+    el.innerText = 'Chua co log.';
+    if (bd) bd.innerText = '(5 dong moi nhat — Tu dong an du lieu cu)';
+    return;
+  }
+  if (HUB_LOG_EXPANDED) {
+    el.innerText = allLines.join('\n');
+    el.style.maxHeight = '260px';
+    el.style.overflow = 'auto';
+    el.scrollTop = el.scrollHeight;
+    if (bd) bd.innerText = `(Dang hien day du ${allLines.length} dong)`;
+    if (btn) btn.innerText = 'Thu gon 5 dong';
+  } else {
+    const tail5 = allLines.slice(-5);
+    const hiddenN = Math.max(0, allLines.length - tail5.length);
+    el.innerText = tail5.join('\n');
+    el.style.maxHeight = '105px';
+    el.style.overflow = 'hidden';
+    if (bd) bd.innerText = hiddenN > 0 ? `(5 dong moi nhat — Da an ${hiddenN} dong cu)` : `(${tail5.length} dong moi nhat)`;
+    if (btn) btn.innerText = hiddenN > 0 ? `Xem day du (+${hiddenN} dong)` : 'Xem day du';
+  }
+}
+function toggleHubLogExpand() {
+  HUB_LOG_EXPANDED = !HUB_LOG_EXPANDED;
+  _renderHubLogs();
 }
 function toggleSection(bodyId, btnId, hideTxt, showTxt) {
   const b = document.getElementById(bodyId), btn = document.getElementById(btnId);
@@ -2723,7 +2841,7 @@ function _parsePcieWidth(lk) {
 function updatePcieBwNotice(selId, boxId) {
   const box = document.getElementById(boxId);
   if (!box) return;
-  const mode = (document.getElementById(selId) || {}).value || 'auto';
+  const mode = (document.getElementById(selId) || {}).value || 'x16';
   const gpus = (HUB_GPUS || []).filter(g => g.healthy !== false && (g.vram_total_mib || 0) > 0);
   if (!gpus.length) {
     box.innerHTML = '<b>Bang thong PCIe hien tai:</b> Chua co du lieu GPU tu Ubuntu.';
@@ -2918,7 +3036,7 @@ function _rebuildModelSelOptions() {
     o.value = m.path;
     const autoTag = m.auto_ctx ? ` | Auto: ${Math.round(m.auto_ctx/1024)}K, ${m.auto_kv}, ~${m.auto_est_vram_gb || '?'}GB` : '';
     const runTag = (activePath && m.path === activePath) ? '[DANG CHAY] ' : '';
-    const colTag = m.is_collection ? (m.part2_ok ? '[Collections OK] ' : '[Collections: Chon N-gram] ') : '';
+    const colTag = m.is_collection ? (m.part2_ok ? '[Collections OK] ' : (m.part2_error ? '[Collections: LOI 00002!] ' : '[Collections: Chon N-gram] ')) : '';
     const moeTag = m.is_moe ? `[MoE ${m.expert_count || ''}E] ` : '';
     o.text = `${runTag}${colTag}${moeTag}${m.name} (${m.size_gb} GB${autoTag})`;
     sel.appendChild(o);
@@ -2974,7 +3092,7 @@ function renderCollectionFilesPanel() {
         ? `<span style="color:#4ade80;">&#9989; Model 1 file don (khong can N-gram 00002)</span>`
         : (m.part2_ok
             ? `<span style="color:#4ade80;">&#9989; Symlink 00002 san sang</span>`
-            : `<span style="color:#fbbf24;">&#9888; Chua co 00002 &mdash; chon File 2 ben duoi de tu gan</span>`);
+            : `<span style="color:#f87171;">&#9888; File 00002 loi/thieu (${escHtml(m.part2_error || 'chua co')}) &mdash; chon File 2 hop le ben duoi hoac tai lai</span>`);
       info.innerHTML = `<div><b>File 1 (Model chinh):</b> Ho Model <code style="color:#fde68a;">${escHtml(fam)}</code> | Quant <code style="color:#7dd3fc;">${escHtml(quantTag)}</code> | Thu muc: <code>${escHtml(folderName)}</code></div>
         <div style="margin-top:2px;">Ten file day du: <code style="color:#4ade80;">${escHtml(m.name)}</code> (<b>${m.size_gb} GB</b>) &mdash; ${p2St}</div>`;
     } else {
@@ -3089,7 +3207,7 @@ function _computeModelModeRec(m) {
     recEngine, recEngineLabel,
     recTurboQ2: true, recHipGraphs: true, recBatch: 'standard',
     recSpec, recDraft, recSpecLabel,
-    recTiered: needsTiered ? (sz > totalVram * 1.15 ? 'oversize' : 'auto') : 'off',
+    recTiered: needsTiered ? (sz > totalVram * 1.15 ? 'oversize' : 'auto') : 'auto',
     fits,
   };
 }
@@ -3219,7 +3337,7 @@ function _rebuildDefModelSelOptions() {
     o.value = m.path;
     const autoTag = m.auto_ctx ? ` | Auto: ${Math.round(m.auto_ctx/1024)}K, ${m.auto_kv}, ~${m.auto_est_vram_gb || '?'}GB` : '';
     const defTag = (savedPath && m.path === savedPath) ? '[MAC DINH] ' : '';
-    const colTag = m.is_collection ? (m.part2_ok ? '[Collections OK] ' : '[Collections: Chon N-gram] ') : '';
+    const colTag = m.is_collection ? (m.part2_ok ? '[Collections OK] ' : (m.part2_error ? '[Collections: LOI 00002!] ' : '[Collections: Chon N-gram] ')) : '';
     const moeTag = m.is_moe ? `[MoE ${m.expert_count || ''}E] ` : '';
     o.text = `${defTag}${colTag}${moeTag}${m.name} (${m.size_gb} GB${autoTag})`;
     sel.appendChild(o);
@@ -3404,7 +3522,7 @@ async function refresh() {
   document.getElementById('defModelInfo').innerText = (dm.enabled && dm.model_name)
     ? `${dm.model_name} | Context: ${dm.ctx_size ? dm.ctx_size + ' (' + Math.round(dm.ctx_size/1024) + 'K)' : 'Auto'} | KV: ${dm.kv_type || 'Auto'} | GPU: ${dm.gpu_mode || HUB_GPU_MODE} | T=${dm.temperature ?? 1.0} P=${dm.top_p ?? 0.95} K=${dm.top_k ?? 64} Reas=${dm.reasoning_effort || 'xhigh'}`
     : 'Chua dat (khong tu chay khi boot)';
-  document.getElementById('hubLogBox').innerText = d.ubuntu.logs || 'Chua co log.';
+  _renderHubLogs(d.ubuntu.logs || '');
   const dcEl = document.getElementById('dirChips');
   if (dcEl && Array.isArray(d.ubuntu.model_dirs)) {
     dcEl.innerHTML = d.ubuntu.model_dirs.map(p => `<span class="badge bs" style="display:inline-flex;gap:6px;align-items:center;"><code>${p}</code><button class="bd" style="padding:1px 6px;font-size:11px;" onclick="removeDirRemote('${p.replace(/'/g,"\\'")}')">x</button></span>`).join('');
@@ -3479,6 +3597,7 @@ async function refresh() {
   try { renderModelBenchmarks(d.ubuntu.model_benchmarks || []); } catch (e) { console.error(e); }
   try { syncHfSourcesUI(d.ubuntu.hf_sources || []); } catch (e) { console.error(e); }
   try { syncRulesSkillsUI(d.ubuntu.rules_skills || null, ms); } catch (e) { console.error(e); }
+  try { renderCodeModePanel(d.ubuntu.codemode || null); } catch (e) { console.error(e); }
   try { renderLiveActivityBanner(d.ubuntu, usedVramGb); } catch (e) { console.error(e); }
   try { updateHarnessGuide(d.ubuntu); } catch (e) { console.error(e); }
   const activePath = (ai.model_path && d.ubuntu.llama_status !== 'stopped') ? ai.model_path : '';
@@ -3513,7 +3632,7 @@ async function refresh() {
     }
   });
   const actSig = activePath
-    ? `${activePath}|${ai.ctx_size||0}|${ai.kv_type||''}|${ai.flash_attn===false?0:1}|${ai.hbm_turbo_q2?1:0}|${ai.hip_graphs===false?0:1}|${ai.spec_mode||'off'}|${ai.draft_path||''}|${ai.batch_preset||'auto'}|${ai.tiered_cache_mode||'off'}|${ai.reasoning_effort||''}|${ai.temperature??''}|${ai.top_p??''}|${ai.top_k??''}|${ai.split_mode||''}|${ai.parallel_slots||1}|${ai.cache_reuse??''}|${ai.engine_mode||''}`
+    ? `${activePath}|${ai.ctx_size||0}|${ai.kv_type||''}|${ai.flash_attn===false?0:1}|${ai.hbm_turbo_q2?1:0}|${ai.hip_graphs===false?0:1}|${ai.spec_mode||'auto'}|${ai.draft_path||''}|${ai.batch_preset||'auto'}|${ai.tiered_cache_mode||'auto'}|${ai.reasoning_effort||''}|${ai.temperature??''}|${ai.top_p??''}|${ai.top_k??''}|${ai.split_mode||''}|${ai.parallel_slots||1}|${ai.cache_reuse??''}|${ai.engine_mode||''}`
     : '';
   if (!actSig) {
     ACTIVE_SYNCED_SIG = '';
@@ -3558,6 +3677,12 @@ async function refresh() {
       hgEl.checked = !!ai.hip_graphs;
       if (lblHg) { lblHg.innerText = hgEl.checked ? 'BAT' : 'TAT'; lblHg.className = 'ios-st' + (hgEl.checked ? ' on' : ''); }
     }
+    const visEl = document.getElementById('visionSw');
+    const lblVis = document.getElementById('lblVision');
+    if (visEl && ai.disable_mmproj !== undefined) {
+      visEl.checked = !ai.disable_mmproj;
+      if (lblVis) { lblVis.innerText = visEl.checked ? 'BAT' : 'TAT'; lblVis.className = 'ios-st' + (visEl.checked ? ' on' : ''); }
+    }
     if (ai.spec_mode !== undefined) _setSpecDecodeUi('main', ai.spec_mode, ai.draft_path || '', ai.batch_preset || 'auto');
     if (ai.tiered_cache_mode !== undefined) _setTieredCacheUi('main', ai.tiered_cache_mode);
     const smEl = document.getElementById('splitModeSel');
@@ -3575,7 +3700,7 @@ async function refresh() {
     const chREl = document.getElementById('chReasonSel');
     if (chREl && ai.reasoning_effort && Array.from(chREl.options).some(o => o.value === ai.reasoning_effort)) chREl.value = ai.reasoning_effort;
   }
-  const dmSig = `${dm.enabled ? 1 : 0}|${dm.model_path || ''}|${dm.ctx_size || 0}|${dm.kv_type || ''}|${dm.parallel_slots || 1}|${dm.hbm_turbo_q2 === false ? 0 : 1}|${dm.hip_graphs === false ? 0 : 1}|${dm.spec_mode || 'off'}|${dm.draft_path || ''}|${dm.batch_preset || 'auto'}|${dm.tiered_cache_mode || 'off'}|${dm.temperature ?? 1.0}|${dm.top_p ?? 0.95}|${dm.top_k ?? 64}|${dm.reasoning_effort || 'xhigh'}`;
+  const dmSig = `${dm.enabled ? 1 : 0}|${dm.model_path || ''}|${dm.ctx_size || 0}|${dm.kv_type || ''}|${dm.parallel_slots || 1}|${dm.hbm_turbo_q2 === false ? 0 : 1}|${dm.hip_graphs === false ? 0 : 1}|${dm.spec_mode || 'auto'}|${dm.draft_path || ''}|${dm.batch_preset || 'auto'}|${dm.tiered_cache_mode || 'auto'}|${dm.temperature ?? 1.0}|${dm.top_p ?? 0.95}|${dm.top_k ?? 64}|${dm.reasoning_effort || 'xhigh'}`;
   const swDef = document.getElementById('defAutoSw');
   const lblDef = document.getElementById('lblDefAuto');
   const inpDelay = document.getElementById('defDelayInp');
@@ -3627,6 +3752,12 @@ async function refresh() {
     if (dhg && dm.hip_graphs !== undefined) {
       dhg.checked = !!dm.hip_graphs;
       if (ldhg) { ldhg.innerText = dhg.checked ? 'BAT' : 'TAT'; ldhg.className = 'ios-st' + (dhg.checked ? ' on' : ''); }
+    }
+    const dvis = document.getElementById('defVisionSw');
+    const ldvis = document.getElementById('lblDefVision');
+    if (dvis && dm.disable_mmproj !== undefined) {
+      dvis.checked = !dm.disable_mmproj;
+      if (ldvis) { ldvis.innerText = dvis.checked ? 'BAT' : 'TAT'; ldvis.className = 'ios-st' + (dvis.checked ? ' on' : ''); }
     }
     if (dm.spec_mode !== undefined) _setSpecDecodeUi('def', dm.spec_mode, dm.draft_path || '', dm.batch_preset || 'auto');
     if (dm.tiered_cache_mode !== undefined) _setTieredCacheUi('def', dm.tiered_cache_mode);
@@ -3926,14 +4057,16 @@ async function startRemote() {
   const tqVal = tqEl ? !!tqEl.checked : true;
   const hgEl = document.getElementById('hipGraphsSw');
   const hgVal = hgEl ? !!hgEl.checked : true;
+  const visEl = document.getElementById('visionSw');
+  const visDis = visEl ? !visEl.checked : false;
   const specObj = _getSpecDecodePayload('main');
   document.getElementById('cmdStatus').innerText = 'Dang ngat model cu & nap model moi len MI50...';
   const tVal = parseFloat((document.getElementById('tempInp') || {}).value ?? '1.0');
   const pVal = parseFloat((document.getElementById('topPInp') || {}).value ?? '0.95');
   const kVal = parseInt((document.getElementById('topKInp') || {}).value ?? '64', 10);
   const rVal = ((document.getElementById('reasonSel') || {}).value || 'xhigh').trim();
-  const pbwVal = ((document.getElementById('pcieBwSel') || {}).value || 'auto').trim();
-  const payload = { type: 'start_model', model_path: mp, ctx_size: resolvedCtx, gpu_mode: gmVal, split_mode: smVal, parallel_slots: npVal, cache_reuse: isNaN(crVal) ? 512 : crVal, flash_attn: faVal, hbm_turbo_q2: tqVal, hip_graphs: hgVal, spec_mode: specObj.spec_mode, batch_preset: specObj.batch_preset, tiered_cache_mode: _getTieredCacheValue('main'), engine_mode: ACTIVE_ENGINE_MODE, pcie_bw_mode: pbwVal, temperature: isNaN(tVal) ? 1.0 : tVal, top_p: isNaN(pVal) ? 0.95 : pVal, top_k: isNaN(kVal) ? 64 : kVal, reasoning_effort: rVal };
+  const pbwVal = ((document.getElementById('pcieBwSel') || {}).value || 'x16').trim();
+  const payload = { type: 'start_model', model_path: mp, ctx_size: resolvedCtx, gpu_mode: gmVal, split_mode: smVal, parallel_slots: npVal, cache_reuse: isNaN(crVal) ? 512 : crVal, flash_attn: faVal, hbm_turbo_q2: tqVal, hip_graphs: hgVal, disable_mmproj: visDis, spec_mode: specObj.spec_mode, batch_preset: specObj.batch_preset, tiered_cache_mode: _getTieredCacheValue('main'), engine_mode: ACTIVE_ENGINE_MODE, pcie_bw_mode: pbwVal, temperature: isNaN(tVal) ? 1.0 : tVal, top_p: isNaN(pVal) ? 0.95 : pVal, top_k: isNaN(kVal) ? 64 : kVal, reasoning_effort: rVal };
   if (specObj.draft_path) payload.draft_path = specObj.draft_path;
   if (kvVal) payload.kv_type = kvVal;
   if (MODEL_PICK_MODE === 'collections') {
@@ -4017,6 +4150,8 @@ async function setDefaultRemote(forceEnabled) {
   const dtqVal = dtqEl ? !!dtqEl.checked : true;
   const dhgEl = document.getElementById('defHipGraphsSw') || document.getElementById('hipGraphsSw');
   const dhgVal = dhgEl ? !!dhgEl.checked : true;
+  const dvisEl = document.getElementById('defVisionSw') || document.getElementById('visionSw');
+  const dvisDis = dvisEl ? !dvisEl.checked : false;
   const defSpecObj = _getSpecDecodePayload('def');
   const swDef = document.getElementById('defAutoSw');
   const wantEn = (typeof forceEnabled === 'boolean') ? forceEnabled : (swDef ? swDef.checked : true);
@@ -4026,8 +4161,8 @@ async function setDefaultRemote(forceEnabled) {
   const dpVal = parseFloat((document.getElementById('defTopPInp') || {}).value ?? '0.95');
   const dkVal = parseInt((document.getElementById('defTopKInp') || {}).value ?? '64', 10);
   const drVal = ((document.getElementById('defReasonSel') || {}).value || 'xhigh').trim();
-  const dpbwVal = ((document.getElementById('defPcieBwSel') || {}).value || 'auto').trim();
-  const payload = { type: 'set_default_model', enabled: wantEn, boot_delay_sec: delaySec, model_path: mp, ctx_size: defResolvedCtx, kv_type: kvVal, gpu_mode: gmVal, split_mode: smVal, parallel_slots: npVal, cache_reuse: isNaN(crVal) ? 512 : crVal, flash_attn: faVal, hbm_turbo_q2: dtqVal, hip_graphs: dhgVal, spec_mode: defSpecObj.spec_mode, draft_path: defSpecObj.draft_path, batch_preset: defSpecObj.batch_preset, tiered_cache_mode: _getTieredCacheValue('def'), engine_mode: DEF_ENGINE_MODE, pcie_bw_mode: dpbwVal, temperature: isNaN(dtVal) ? 1.0 : dtVal, top_p: isNaN(dpVal) ? 0.95 : dpVal, top_k: isNaN(dkVal) ? 64 : dkVal, reasoning_effort: drVal };
+  const dpbwVal = ((document.getElementById('defPcieBwSel') || {}).value || 'x16').trim();
+  const payload = { type: 'set_default_model', enabled: wantEn, boot_delay_sec: delaySec, model_path: mp, ctx_size: defResolvedCtx, kv_type: kvVal, gpu_mode: gmVal, split_mode: smVal, parallel_slots: npVal, cache_reuse: isNaN(crVal) ? 512 : crVal, flash_attn: faVal, hbm_turbo_q2: dtqVal, hip_graphs: dhgVal, disable_mmproj: dvisDis, spec_mode: defSpecObj.spec_mode, draft_path: defSpecObj.draft_path, batch_preset: defSpecObj.batch_preset, tiered_cache_mode: _getTieredCacheValue('def'), engine_mode: DEF_ENGINE_MODE, pcie_bw_mode: dpbwVal, temperature: isNaN(dtVal) ? 1.0 : dtVal, top_p: isNaN(dpVal) ? 0.95 : dpVal, top_k: isNaN(dkVal) ? 64 : dkVal, reasoning_effort: drVal };
   const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await r.json();
   document.getElementById('cmdStatus').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || JSON.stringify(d));
@@ -4056,6 +4191,53 @@ async function removeDirRemote(path) {
   document.getElementById('cmdStatus').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || '');
   refresh();
 }
+function renderCodeModePanel(cm) {
+  if (!cm) return;
+  const sw = document.getElementById('cmEnableSw');
+  const lbl = document.getElementById('lblCmEnable');
+  const sel = document.getElementById('cmModeSel');
+  const ssel = document.getElementById('cmStrategySel');
+  const badge = document.getElementById('cmStatusBadge');
+  const info = document.getElementById('cmInfoTxt');
+  const on = !!cm.enabled;
+  if (sw && document.activeElement !== sw) sw.checked = on;
+  if (lbl) { lbl.innerText = on ? 'BAT' : 'TAT'; lbl.className = 'ios-st' + (on ? ' on' : ''); }
+  for (const [sid, lid] of [['cmQuickSw', 'lblCmQuick'], ['defCmQuickSw', 'lblDefCmQuick']]) {
+    const qsw = document.getElementById(sid), qlbl = document.getElementById(lid);
+    if (qsw && document.activeElement !== qsw) qsw.checked = on;
+    if (qlbl) { qlbl.innerText = on ? 'BAT' : 'TAT'; qlbl.className = 'ios-st' + (on ? ' on' : ''); }
+  }
+  if (sel && document.activeElement !== sel && cm.mode) sel.value = cm.mode;
+  if (ssel && document.activeElement !== ssel && cm.strategy) ssel.value = cm.strategy;
+  if (badge) {
+    badge.className = 'badge ' + (cm.alive && cm.deno_installed ? 'on' : (on ? 'warn' : 'off'));
+    badge.innerText = cm.alive ? (cm.deno_installed ? 'DANG CHAY (DENO OK)' : 'CHUA CAI DENO') : (on ? 'CHUA KHOI DONG :8091' : 'DANG TAT');
+  }
+  const eff = cm.effective_strategy || cm.strategy || 'auto';
+  if (info) info.innerText = `Service whitelist: ${cm.services_count || 0} | Strategy: ${eff} | API: model="local-gguf-codemode"`;
+}
+async function toggleCodeModeQuick(el) {
+  const on = !!(el && el.checked);
+  const sw = document.getElementById('cmEnableSw');
+  const sel = document.getElementById('cmModeSel');
+  if (sw) sw.checked = on;
+  if (sel && on && sel.value === 'off') sel.value = 'auto';
+  await saveCodeModeCfg();
+}
+async function saveCodeModeCfg() {
+  const sw = document.getElementById('cmEnableSw');
+  const sel = document.getElementById('cmModeSel');
+  const ssel = document.getElementById('cmStrategySel');
+  let modeVal = (sw && !sw.checked) ? 'off' : ((sel && sel.value) || 'auto');
+  if (sw && sw.checked && modeVal === 'off') modeVal = 'auto';
+  const strategy = (ssel && ssel.value) || 'auto';
+  const enabled = modeVal !== 'off';
+  const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'codemode_set_config', enabled, mode: modeVal, strategy})});
+  const d = await _hubJsonSafe(r);
+  if (d.codemode) renderCodeModePanel(d.codemode);
+  const st = document.getElementById('cmdStatus');
+  if (st) st.innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || '');
+}
 function renderLiveActivityBanner(u, usedVramGb) {
   const b = document.getElementById('liveActivityBanner');
   if (!b || !u) return;
@@ -4070,8 +4252,12 @@ function renderLiveActivityBanner(u, usedVramGb) {
   let parts = [];
   if (dlRun) {
     const aid = activeDl ? String(activeDl.id || '').replace(/'/g, "\\'") : '';
-    const pauseBtn = aid ? ` <button class="bd" style="padding:4px 10px;font-size:12px;margin-left:8px;" onclick="dlSchedAction('${aid}','pause')">Tam dung tai an toan</button>` : '';
-    parts.push(`<div><b style="color:#fde68a;">⚠ DANG TAI MODEL:</b> <code>${dlFn || (activeDl && activeDl.filename) || 'Model .gguf'}</code> — <b>${dlPct.toFixed(1)}%</b>${pendCnt ? ` (+${pendCnt} file dang cho)` : ''}${pauseBtn}<br><span style="font-size:12px;color:#fed7aa;">Chu y: KHONG rut dien dot ngot khi dang tai! Luon bam <b>Tam dung tai an toan</b> de luu nguyen ven file <code>.part</code> truoc khi tat may.</span></div>`);
+    const isExt = (aid === 'ext_live_dl');
+    const pauseBtn = (aid && !isExt) ? ` <button class="bd" style="padding:4px 10px;font-size:12px;margin-left:8px;" onclick="dlSchedAction('${aid}','pause')">Tam dung tai an toan</button>` : '';
+    const dlDetail = u.download_msg ? `<div style="font-size:12px;color:#fde68a;margin-top:3px;">${escHtml(u.download_msg)}</div>` : '';
+    const barW = Math.max(0, Math.min(100, dlPct)).toFixed(1);
+    const barHtml = dlPct > 0 ? `<div class="bar" style="margin:6px 0 4px;height:8px;background:rgba(0,0,0,0.35);"><div class="fill" style="width:${barW}%;background:linear-gradient(90deg,#f59e0b,#4ade80);"></div></div>` : '';
+    parts.push(`<div><b style="color:#fde68a;">&#9888; DANG TAI MODEL:</b> <code>${escHtml(dlFn || (activeDl && activeDl.filename) || 'Model .gguf')}</code> &mdash; <b>${dlPct.toFixed(2)}%</b>${pendCnt ? ` (+${pendCnt} file dang cho)` : ''}${pauseBtn}${barHtml}${dlDetail}<span style="font-size:11.5px;color:#fed7aa;display:block;margin-top:2px;">Chu y: KHONG rut dien dot ngot khi dang tai!${isExt ? ' (He thong tu luu checkpoint moi 4 chunk & tu noi symlink khi xong).' : ' Luon bam <b>Tam dung tai an toan</b> de luu nguyen ven file <code>.part</code> truoc khi tat may.'}</span></div>`);
   }
   if (aiActive) {
     parts.push(`<div style="${dlRun ? 'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.15);' : ''}"><b style="color:#4ade80;">● AI DANG HOAT DONG (${String(u.llama_status).toUpperCase()}):</b> <code>${u.active_model}</code> — VRAM dang dung: <b>${(usedVramGb || 0).toFixed(2)} GB</b>. <span style="font-size:12px;color:#bae6fd;">Luu y tranh doi model hoac tat may khi dang co nguoi dung / Agent chay!</span></div>`);
@@ -4104,8 +4290,10 @@ function renderDownloadSchedules(list) {
       ? `<div style="margin-top:4px;color:#fde68a;font-size:12px;">May vua tat chu dong khi dang co lich tai. Ban co muon tiep tuc tai hay hen gio tai lai khong?</div>`
       : (isPausedUser ? `<div style="margin-top:4px;color:#7dd3fc;font-size:12px;">File <code>.part</code> da duoc luu nguyen ven tren SSD. Bam <b>Tai tiep</b> de noi tiep tu dung vi tri cu.</div>` : '');
     let btns = '';
-    if (st === 'downloading') {
+    if (st === 'downloading' && id !== 'ext_live_dl') {
       btns = `<div class="row" style="gap:6px;margin-top:5px;"><button class="bd" style="padding:3px 10px;font-size:11px;" onclick="dlSchedAction('${id}','pause')">Tam dung tai an toan</button></div>`;
+    } else if (st === 'downloading') {
+      btns = `<div style="margin-top:4px;font-size:11px;color:#4ade80;">&#9889; Tien trinh tai song song 8 luong &mdash; tu luu checkpoint &amp; tu noi symlink khi xong.</div>`;
     } else if (isPaused || st === 'scheduled' || st === 'error') {
       btns = `<div class="row" style="gap:6px;margin-top:5px;">
            <button class="bo" style="padding:3px 10px;font-size:11px;" onclick="dlSchedAction('${id}','resume_now')">Tai tiep ngay</button>
@@ -4517,6 +4705,8 @@ function hfRenderAttachments() {
   if (v.needs_ngram && (HF_CURRENT_BUNDLE.ngram_files || []).length) {
     const ngOpts = HF_CURRENT_BUNDLE.ngram_files.map((ng, j) => `<option value="${j}" ${ng.basename.includes('BF16') ? 'selected' : ''}>${ng.basename} (${ng.size_gb} GB — nam tren SSD, khong ton VRAM)</option>`).join('');
     html += `<div style="margin-top:6px;color:#4ade80;">✔ <b>Tu dong dinh kem bang n-gram bat buoc (tu tao symlink <code>${v.ngram_symlink_name}</code>):</b><br><select id="hfNgramSel" style="margin-top:4px;width:100%;" onchange="hfUpdateBundleTotal()">${ngOpts}</select></div>`;
+  } else if (v.needs_ngram) {
+    html += `<div style="margin-top:6px;color:#f87171;">&#9888; <b>Canh bao:</b> Model nay can file kem theo (<code>${escHtml(v.ngram_symlink_name || '00002-of-00002')}</code> / bang n-gram) nhung chua tim thay trong repo! Hay kiem tra lai truoc khi tai.</div>`;
   } else if (!v.split_shards || !v.split_shards.length) {
     html += `<div style="color:#94a3b8;">Model 1 file don hoan chinh — khong can file dinh kem bat buoc.</div>`;
   }
@@ -4616,8 +4806,12 @@ async function downloadModelRemote() {
   const hf_token = (document.getElementById('dlTokenInp') || {}).value.trim();
   const sched_date = (document.getElementById('dlDateInp') || {}).value.trim();
   const sched_time = (document.getElementById('dlTimeInp') || {}).value.trim();
-  document.getElementById('dlStatusMsg').innerText = (sched_date || sched_time) ? 'Dang luu lich tai model...' : 'Dang kiem tra link & them vao hang doi tai...';
-  const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'download_model', url, filename, hf_token, confirm: confirmTxt, sched_date, sched_time})});
+  const bundle_companions = !!(document.getElementById('dlBundleCompanionsChk') ? document.getElementById('dlBundleCompanionsChk').checked : true);
+  if (/-00001-of-\d{5}\.gguf$/i.test(cleanPath) && !bundle_companions) {
+    alert('Luu y: Link nay la shard dau tien (-00001-of-...). Ban dang tat tu dong tai file kem theo — nho tai du cac shard / bang n-gram de khong bi loi!');
+  }
+  document.getElementById('dlStatusMsg').innerText = (sched_date || sched_time) ? 'Dang luu lich tai model & kiem tra file kem theo...' : 'Dang kiem tra link, file kem theo & them vao hang doi tai...';
+  const r = await fetch('/api/hub/command', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'download_model', url, filename, hf_token, confirm: confirmTxt, sched_date, sched_time, bundle_companions})});
   const d = await _hubJsonSafe(r);
   document.getElementById('dlStatusMsg').innerText = (d.ok ? '[OK] ' : '[LOI] ') + (d.message || d.error || '');
   if (d.ok) {
@@ -5254,6 +5448,21 @@ class HubHandler(BaseHTTPRequestHandler):
             code, msg = TOKEN_LEDGER.check_allowed(owner_key)
             if code != 0:
                 self._send_json({"error": {"message": msg, "type": "token_limit_or_disabled"}}, code)
+                return
+            if str(data.get("model") or "").strip().lower() == "local-gguf-codemode":
+                cm_url = os.environ.get("MI50_CODEMODE_URL", "http://127.0.0.1:8091").rstrip("/") + "/v1/chat/completions"
+                try:
+                    cm_req = urllib.request.Request(cm_url, data=json.dumps(data).encode("utf-8"), headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(cm_req, timeout=180) as cm_resp:
+                        raw_cm = cm_resp.read()
+                        self.send_response(cm_resp.status)
+                        self.send_header("Content-Type", cm_resp.headers.get("Content-Type", "application/json; charset=utf-8"))
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(raw_cm)))
+                        self.end_headers()
+                        self.wfile.write(raw_cm)
+                except Exception as ex_cm:
+                    self._send_json({"error": {"message": f"MI50 Code Mode (:8091) chua bat: {ex_cm}", "type": "codemode_unavailable"}}, 503)
                 return
             want_stream = bool(data.get("stream", False))
             if not want_stream:

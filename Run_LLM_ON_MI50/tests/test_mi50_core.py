@@ -430,12 +430,208 @@ class TestMi50Core(unittest.TestCase):
         self.assertIn("function onModelSelChanged()", rs)
         self.assertIn("function _pickSupportedReasonLevel(", rs)
         self.assertIn("async function applySuggestedModesForModel(", rs)
+        self.assertIn("function _renderHubLogs(", rs)
+        self.assertIn("X-MI50-Job-Id", rs)
+        # Verify hubLogBox is placed inside #view_gpu (under GPU overview) and all 4 switches default checked
+        m_gpu = re.search(r'<section id="view_gpu"[\s\S]*?</section>', rs)
+        self.assertIsNotNone(m_gpu)
+        self.assertIn('id="hubLogBox"', m_gpu.group(0), "hubLogBox phai nam trong #view_gpu duoi Tong quan GPU!")
+        for sw_id in ("turboQ2Sw", "hipGraphsSw", "specDecodeSw", "tieredCacheSw", "defTurboQ2Sw", "defHipGraphsSw", "defSpecDecodeSw", "defTieredCacheSw"):
+            self.assertRegex(rs, rf'id="{sw_id}"[^>]*\bchecked\b', f"Cong tac {sw_id} phai mac dinh BAT (checked)!")
         bodies = re.findall(r"<body[\s\S]*?</body>", rs)
         self.assertGreaterEqual(len(bodies), 1)
         for html in bodies:
             self.assertEqual(len(re.findall(r"<div\b", html)), len(re.findall(r"</div>", html)), "The <div> khong can bang trong relay_server.py!")
             ids = re.findall(r'\bid="([^"]+)"', html)
             self.assertEqual(len(ids), len(set(ids)), f"Trung id trong HTML: {[x for x in set(ids) if ids.count(x) > 1]}")
+
+    def test_16_gguf_integrity_and_companion_bundling(self):
+        import struct
+        import mi50_shared as ms
+
+        # Build a tiny valid GGUF v3 file with 1 F32 tensor of 4 elements (16 bytes)
+        def _pack_gguf(payload_bytes: bytes) -> bytes:
+            name = b"per_layer_token_embd.weight"
+            hdr = b"GGUF" + struct.pack("<IQQ", 3, 1, 0)
+            tinfo = struct.pack("<Q", len(name)) + name + struct.pack("<I", 1) + struct.pack("<Q", 4) + struct.pack("<IQ", 0, 0)
+            pad = (- (len(hdr) + len(tinfo))) % 32
+            return hdr + tinfo + (b"\x00" * pad) + payload_bytes
+
+        fd_ok, p_ok = tempfile.mkstemp(suffix=".gguf")
+        fd_bad, p_bad = tempfile.mkstemp(suffix=".gguf")
+        try:
+            with os.fdopen(fd_ok, "wb") as f:
+                f.write(_pack_gguf(b"\x00" * 16))
+            with os.fdopen(fd_bad, "wb") as f:
+                f.write(_pack_gguf(b"\x00" * 8))  # truncated!
+            r_ok = ms.validate_gguf_integrity(p_ok)
+            r_bad = ms.validate_gguf_integrity(p_bad)
+            self.assertTrue(r_ok["ok"], f"GGUF hop le lai bao loi: {r_ok}")
+            self.assertFalse(r_bad["ok"], "GGUF bi cut 8/16 bytes phai bi tu choi!")
+            self.assertIn("per_layer_token_embd.weight", r_bad["reason"])
+        finally:
+            for p in (p_ok, p_bad):
+                if os.path.exists(p):
+                    os.remove(p)
+
+        # Verify HF URL parser & UI companion checkbox
+        rid, rfn = ms.extract_hf_repo_from_url(
+            "https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/main/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf?download=true"
+        )
+        self.assertEqual(rid, "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF")
+        self.assertEqual(rfn, "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf")
+        rs = open(os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py"), encoding="utf-8").read()
+        self.assertRegex(rs, r'id="dlBundleCompanionsChk"[^>]*\bchecked\b')
+        ua_src = open(os.path.join(ROOT, "MI50_Relay_Hub", "ubuntu_agent.py"), encoding="utf-8").read()
+        self.assertIn("def _read_external_download_state(", ua_src)
+
+    def test_17_gpu_isolation_no_rocr_hip_double_mask(self):
+        import ubuntu_agent as ua
+
+        self.assertEqual(ua._gpu_visibility_env_pairs("1"), {"ROCR_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": "0"})
+        self.assertEqual(ua._gpu_visibility_env_pairs("0"), {"ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0"})
+        self.assertEqual(ua._gpu_visibility_env_pairs("0,1"), {"ROCR_VISIBLE_DEVICES": "0,1", "HIP_VISIBLE_DEVICES": "0,1"})
+        self.assertEqual(ua._gpu_visibility_env_pairs("1,2"), {"ROCR_VISIBLE_DEVICES": "1,2", "HIP_VISIBLE_DEVICES": "0,1"})
+        self.assertEqual(ua._gpu_visibility_env_pairs(""), {})
+
+    def test_18_smart_prefers_1gpu_q8_over_2gpu_pcie_sync(self):
+        import ubuntu_agent as ua
+
+        gpus = [
+            {"index": 0, "healthy": True, "vram_total_mib": 16384, "vram_used_mib": 100, "free_mib": 16284, "split_pct": 50.0},
+            {"index": 1, "healthy": True, "vram_total_mib": 16384, "vram_used_mib": 100, "free_mib": 16284, "split_pct": 50.0},
+        ]
+        # 11.5 GB model at 128K ctx: f16 needs ~17.5 GB (>16G), q8_0 needs ~14.5 GB (<=15.6G) -> smart must stay on 1 GPU!
+        fake_meta = {"block_count": 24, "head_count_kv": 8, "key_length": 64, "context_length": 131072}
+        with patch.object(ua, "get_model_size_gb", return_value=11.5), \
+             patch.object(ua, "read_gguf_meta", return_value=fake_meta), \
+             patch.object(ua, "os") as m_os:
+            m_os.path.isfile.return_value = True
+            sel, hip_vis, eff = ua._resolve_gpu_selection(gpus, mode="smart", model_path="gpt-oss-20b.gguf", req_ctx=131072, req_kv="", use_total=True)
+            self.assertEqual(len(sel), 1, f"Smart mode phai giu 1 GPU (q8_0) tranh sync PCIe, nhung lai chon {len(sel)} GPU!")
+            self.assertEqual(hip_vis, "1")
+            self.assertEqual(eff, "smart")
+
+    def test_19_reject_mismatched_dflash_draft_model(self):
+        import ubuntu_agent as ua
+
+        fd, muse_df = tempfile.mkstemp(prefix="dflash-Muse-Glimmer-1.5-30B-Q4_K-", suffix=".gguf")
+        os.close(fd)
+        try:
+            qwen4 = "/home/ai/models/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-00001-of-00002.gguf"
+            muse = "/home/ai/models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S.gguf"
+            self.assertFalse(ua.is_draft_compatible_with_model(qwen4, muse_df))
+            self.assertTrue(ua.is_draft_compatible_with_model(muse, muse_df))
+            r_bad = ua.resolve_maxspeed_v2_flags(spec_mode="draft_ngram", draft_path=muse_df, model_path=qwen4)
+            self.assertEqual(r_bad["draft_path"], "", "Khong duoc phep gan dflash Muse vao Qwen4!")
+            self.assertEqual(r_bad["spec_type_arg"], "ngram-mod")
+            r_ok = ua.resolve_maxspeed_v2_flags(spec_mode="draft_ngram", draft_path=muse_df, model_path=muse)
+            self.assertEqual(r_ok["draft_path"], muse_df)
+            self.assertEqual(r_ok["spec_type_arg"], "draft-dflash,ngram-mod")
+        finally:
+            if os.path.exists(muse_df):
+                os.remove(muse_df)
+
+    def test_20_audit_auto_fixes_furnace_q4_and_row(self):
+        ua_src = open(os.path.join(ROOT, "MI50_Relay_Hub", "ubuntu_agent.py"), encoding="utf-8").read()
+        self.assertIn('Tu nang KV q4_0 -> q8_0', ua_src)
+        self.assertIn('Tu chuyen split-mode row -> layer', ua_src)
+        self.assertIn('_wait_port_free(port, timeout_s=10.0)', ua_src)
+
+    def test_21_native_mtp_spec_modes(self):
+        import ubuntu_agent as ua
+
+        r1 = ua.resolve_maxspeed_v2_flags(spec_mode="draft_mtp")
+        self.assertEqual(r1["spec_type_arg"], "draft-mtp")
+        self.assertEqual(r1["draft_max"], 3)
+        self.assertFalse(r1["use_draft"])
+        r2 = ua.resolve_maxspeed_v2_flags(spec_mode="draft_mtp_ngram")
+        self.assertEqual(r2["spec_type_arg"], "draft-mtp,ngram-mod")
+        self.assertEqual(r2["draft_max"], 3)
+        self.assertEqual(r2["ngram_size_m"], 48)
+        rs = open(os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py"), encoding="utf-8").read()
+        self.assertIn('value="draft_mtp"', rs)
+        self.assertIn('value="draft_mtp_ngram"', rs)
+
+    def test_22_codemode_proxy_isolation_and_routing(self):
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        import threading
+        cm_dir = os.path.join(ROOT, "MI50_CodeMode")
+        if cm_dir not in sys.path:
+            sys.path.insert(0, cm_dir)
+        import codemode_server as cm
+
+        # 1) Deno sandbox command MUST strictly lock to 127.0.0.1:8090 (NO :8000, NO read/write/env)
+        cmd = cm.build_deno_cmd("/tmp/t.ts", deno_bin="deno", proxy_port=8090)
+        self.assertIn("--allow-net=127.0.0.1:8090", cmd)
+        self.assertNotIn("--allow-read", cmd)
+        self.assertNotIn("--allow-write", cmd)
+        self.assertNotIn("--allow-env", cmd)
+        self.assertNotIn("8000", " ".join(cmd))
+
+        # 2) Whitelist, traversal, and secret redaction checks
+        svcs = {"orders": {"base_url": "https://api.example.com", "description": "Orders API", "auth_header": "Authorization", "auth_prefix": "Bearer ", "secret_env": "ORD_KEY", "endpoints": ["GET /v1/orders"]}}
+        self.assertEqual(cm.search_tools("order", services=svcs)["count"], 1)
+        t_ok, _, e_ok = cm.build_proxy_target("orders", "/v1/orders", "limit=5", services=svcs)
+        self.assertIsNone(e_ok)
+        self.assertEqual(t_ok, "https://api.example.com/v1/orders?limit=5")
+        _, _, e_trav = cm.build_proxy_target("orders", "/../etc/passwd", services=svcs)
+        self.assertEqual(e_trav[0], 400)
+        _, _, e_unk = cm.build_proxy_target("unknown_svc", "/x", services=svcs)
+        self.assertEqual(e_unk[0], 403)
+        self.assertNotIn("supersecret123", cm.redact_secrets("fail supersecret123!", {"K": "supersecret123"}))
+        self.assertLessEqual(len(cm.truncate_text("A" * 10000, 3000)), 3060)
+
+        # 3) Live loopback proxy auth gate (403 without token)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), cm.make_proxy_handler(services_fn=lambda: svcs, secrets_fn=lambda: {"ORD_KEY": "secret-xyz"}))
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            import urllib.error
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/internal-proxy/orders/v1/orders", timeout=5)
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 4) Gateway opt-in route present in both go_edge and relay_server
+        ge = open(os.path.join(ROOT, "MI50_Relay_Hub", "go_edge", "main.go"), encoding="utf-8").read()
+        rs = open(os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py"), encoding="utf-8").read()
+        self.assertIn("local-gguf-codemode", ge)
+        self.assertIn("local-gguf-codemode", rs)
+
+    def test_23_codemode_auto_routing_and_ui(self):
+        cm_dir = os.path.join(ROOT, "MI50_CodeMode")
+        if cm_dir not in sys.path:
+            sys.path.insert(0, cm_dir)
+        import codemode_server as cm
+
+        # Strategy resolution (Cloudflare 8-service crossover rule) + --no-check + direct_return parser
+        small_svcs = {f"s{i}": {"enabled": True} for i in range(3)}
+        big_svcs = {f"s{i}": {"enabled": True} for i in range(10)}
+        self.assertEqual(cm.resolve_strategy("auto", small_svcs), "direct_sdk")
+        self.assertEqual(cm.resolve_strategy("auto", big_svcs), "two_step")
+        self.assertEqual(cm.resolve_strategy("direct_return", big_svcs), "direct_return")
+        self.assertIn("--no-check", cm.build_deno_cmd("/tmp/t.ts", deno_bin="deno", proxy_port=8090))
+        self.assertEqual(cm._extract_direct_final('{"__cm_final": true, "answer": "8662"}'), "8662")
+        self.assertIsNone(cm._extract_direct_final('{"ok": true, "data": 123}'))
+        cm_src = open(os.path.join(cm_dir, "codemode_server.py"), encoding="utf-8").read()
+        self.assertIn("raw_max_tok if raw_max_tok > 0 else MIN_CODE_MAX_TOKENS", cm_src)
+
+        ge = open(os.path.join(ROOT, "MI50_Relay_Hub", "go_edge", "main.go"), encoding="utf-8").read()
+        rs = open(os.path.join(ROOT, "MI50_Relay_Hub", "relay_server.py"), encoding="utf-8").read()
+        ua = open(os.path.join(ROOT, "MI50_Relay_Hub", "ubuntu_agent.py"), encoding="utf-8").read()
+        self.assertIn("func shouldRouteCodeMode(", ge)
+        self.assertIn("X-MI50-CodeMode", ge)
+        self.assertIn("X-MI50-CodeMode-Strategy", ge)
+        self.assertIn('id="cmEnableSw"', rs)
+        self.assertIn('id="cmModeSel"', rs)
+        self.assertIn('id="cmStrategySel"', rs)
+        self.assertIn("def load_codemode_status(", ua)
+        self.assertIn('if cmd == "codemode_set_config":', ua)
 
 
 if __name__ == "__main__":

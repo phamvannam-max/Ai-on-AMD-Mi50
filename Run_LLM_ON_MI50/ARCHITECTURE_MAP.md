@@ -56,7 +56,8 @@ flowchart LR
 | `INSTALL_WINDOWS.bat` | Cài Python + `paramiko` + tạo shortcut Desktop trên máy Windows mới | Khi mang bộ cài sang máy Windows khác |
 | `DEPLOY_TO_UBUNTU.bat` | Đẩy thư mục sang Ubuntu qua SFTP (`[1]` cập nhật nhanh, `[4]` cài toàn bộ từ đầu) | Triển khai & cập nhật từ Windows |
 | `MI50_Relay_Hub/relay_server.py` | Web Hub trung gian (`:8001` khi chạy sau Go Edge hoặc `:8000` standalone): đăng nhập `adminpro`, CORS, SSE Stream | Khi truy cập từ xa qua Cloudflare / Blogger |
-| `MI50_Relay_Hub/go_edge/main.go` | **Go High-Speed SSE Edge Proxy (`:8000`):** stream token trực tiếp từ `llama-server (:1234)` không qua poll Python + giữ `: keepalive` 3s/15s chống timeout 100s Cloudflare | Tự build khi chạy `08_auto_vram_setup.sh` hoặc `UPDATE_NHANH.py` |
+| `MI50_Relay_Hub/go_edge/main.go` | **Go High-Speed SSE Edge Proxy (`:8000`):** stream token trực tiếp từ `llama-server (:1234)` không qua poll Python + giữ `: keepalive` 3s/15s chống timeout 100s Cloudflare + định tuyến thông minh **Auto Code Mode** (không chiếm `tools` của DeepSeek Harness) | Tự build khi chạy `08_auto_vram_setup.sh` hoặc `UPDATE_NHANH.py` |
+| `MI50_CodeMode/codemode_server.py` | **Code Mode Middleware (`:8090` Proxy + `:8091` Deno Sandbox Orchestrator):** 4 chiến lược (`auto`, `two_step`, `direct_sdk`, `direct_return`), tiêm API key bí mật nội bộ, chặn traversal/redirect, cô lập `--allow-net=127.0.0.1:8090 --no-check` | Cài bằng `bash ~/Run_LLM_ON_MI50/MI50_CodeMode/install_codemode.sh` (`mi50-codemode.service`) |
 | `MI50_Relay_Hub/ubuntu_agent.py` | Agent trên Ubuntu kết nối outbound tới `relay_server.py`, điều phối GPU MI50 & Auto-VRAM | Chạy cùng `relay_server.py` |
 | `MI50_Relay_Hub/01_start_secure_public_hub.sh` | Bật 1 chạm: `relay_server.py` + `ubuntu_agent.py` + `cloudflared --protocol http2` | Bật truy cập từ xa qua Internet |
 | `MI50_Relay_Hub/02_stop_public_hub.sh` | Tắt toàn bộ Cloudflare Tunnel, Agent và Relay Hub | Dừng truy cập từ xa |

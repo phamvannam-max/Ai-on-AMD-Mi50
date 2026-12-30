@@ -508,6 +508,179 @@ class PyTokenLedger:
             self._save_locked()
 
 
+_GGML_TYPE_BLOCK = {
+    0: (1, 4),      # F32
+    1: (1, 2),      # F16
+    2: (32, 18),    # Q4_0
+    3: (32, 20),    # Q4_1
+    6: (32, 22),    # Q5_0
+    7: (32, 24),    # Q5_1
+    8: (32, 34),    # Q8_0
+    9: (32, 36),    # Q8_1
+    10: (256, 84),  # Q2_K
+    11: (256, 110), # Q3_K
+    12: (256, 144), # Q4_K
+    13: (256, 176), # Q5_K
+    14: (256, 210), # Q6_K
+    15: (256, 292), # Q8_K
+    16: (256, 66),  # IQ2_XXS
+    17: (256, 74),  # IQ2_XS
+    18: (256, 98),  # IQ3_XXS
+    19: (256, 50),  # IQ1_S
+    20: (32, 18),   # IQ4_NL
+    21: (256, 110), # IQ3_S
+    22: (256, 82),  # IQ2_S
+    23: (256, 136), # IQ4_XS
+    24: (1, 1),     # I8
+    25: (1, 2),     # I16
+    26: (1, 4),     # I32
+    27: (1, 8),     # I64
+    28: (1, 8),     # F64
+    29: (256, 56),  # IQ1_M
+    30: (1, 2),     # BF16
+    34: (256, 54),  # TQ1_0
+    35: (256, 66),  # TQ2_0
+}
+_GGUF_INTEGRITY_CACHE = {}
+_GGUF_INTEGRITY_LOCK = threading.Lock()
+
+
+def _gguf_read_str(f):
+    raw = f.read(8)
+    if len(raw) < 8:
+        raise ValueError("EOF khi doc do dai chuoi GGUF")
+    n = struct.unpack("<Q", raw)[0]
+    if n > 16 * 1024 * 1024:
+        raise ValueError("Do dai chuoi GGUF bat thuong")
+    data = f.read(n)
+    if len(data) < n:
+        raise ValueError("EOF khi doc chuoi GGUF")
+    return data.decode("utf-8", errors="replace")
+
+
+def _gguf_skip_val(f, vtype: int):
+    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    if vtype == 8:
+        raw = f.read(8)
+        if len(raw) < 8:
+            raise ValueError("EOF khi doc metadata string")
+        n = struct.unpack("<Q", raw)[0]
+        f.seek(n, 1)
+    elif vtype == 9:
+        raw = f.read(12)
+        if len(raw) < 12:
+            raise ValueError("EOF khi doc metadata array")
+        et, cnt = struct.unpack("<IQ", raw)
+        if et in sizes:
+            f.seek(sizes[et] * cnt, 1)
+        else:
+            for _ in range(cnt):
+                _gguf_skip_val(f, et)
+    elif vtype in sizes:
+        f.seek(sizes[vtype], 1)
+    else:
+        raise ValueError(f"Loai metadata GGUF khong ho tro: {vtype}")
+
+
+def validate_gguf_integrity(path: str) -> dict:
+    """Kiem tra nhanh header + ranh gioi tensor GGUF (cache theo realpath/size/mtime)."""
+    if not path or not os.path.isfile(path):
+        return {"ok": False, "reason": "File khong ton tai (hoac symlink bi dut)", "size_bytes": 0, "required_bytes": 0}
+    try:
+        realp = os.path.realpath(path)
+        st = os.stat(realp)
+    except OSError as e:
+        return {"ok": False, "reason": f"Khong doc duoc thong tin file: {e}", "size_bytes": 0, "required_bytes": 0}
+
+    key = (realp, st.st_size, st.st_mtime_ns)
+    with _GGUF_INTEGRITY_LOCK:
+        cached = _GGUF_INTEGRITY_CACHE.get(key)
+        if cached is not None:
+            return dict(cached)
+
+    fsize = st.st_size
+    if fsize < 24:
+        res = {"ok": False, "reason": "File GGUF qua nho (< 24 byte)", "size_bytes": fsize, "required_bytes": 0}
+    else:
+        try:
+            with open(realp, "rb") as f:
+                magic = f.read(4)
+                if magic != b"GGUF":
+                    raise ValueError("Header khong phai GGUF")
+                ver, tc, kvc = struct.unpack("<IQQ", f.read(20))
+                if ver < 2 or ver > 4 or tc > 200000 or kvc > 50000:
+                    raise ValueError(f"Header GGUF bat thuong (ver={ver}, tensors={tc}, kv={kvc})")
+                align = 32
+                for _ in range(kvc):
+                    k = _gguf_read_str(f)
+                    vt_raw = f.read(4)
+                    if len(vt_raw) < 4:
+                        raise ValueError("EOF khi doc loai metadata")
+                    vt = struct.unpack("<I", vt_raw)[0]
+                    if k == "general.alignment" and vt == 4:
+                        align = max(1, struct.unpack("<I", f.read(4))[0])
+                    else:
+                        _gguf_skip_val(f, vt)
+                tensors = []
+                for _ in range(tc):
+                    tname = _gguf_read_str(f)
+                    nd_raw = f.read(4)
+                    if len(nd_raw) < 4:
+                        raise ValueError("EOF khi doc so chieu tensor")
+                    nd = struct.unpack("<I", nd_raw)[0]
+                    if nd > 16:
+                        raise ValueError(f"Tensor '{tname}' co so chieu bat thuong ({nd})")
+                    dims = struct.unpack(f"<{nd}Q", f.read(8 * nd))
+                    tt_off = f.read(12)
+                    if len(tt_off) < 12:
+                        raise ValueError("EOF khi doc offset tensor")
+                    ttype, offset = struct.unpack("<IQ", tt_off)
+                    numel = 1
+                    for d in dims:
+                        numel *= d
+                    blk = _GGML_TYPE_BLOCK.get(ttype)
+                    nbytes = ((numel // blk[0]) * blk[1]) if blk else 0
+                    tensors.append((tname, offset, nbytes))
+                pos = f.tell()
+                data_start = ((pos + align - 1) // align) * align
+                max_end = data_start
+                bad_name = ""
+                for tname, offset, nbytes in tensors:
+                    end = data_start + offset + nbytes
+                    if end > max_end:
+                        max_end = end
+                    if end > fsize and not bad_name:
+                        bad_name = tname
+                if bad_name or max_end > fsize:
+                    have_gb = fsize / (1024 ** 3)
+                    need_gb = max_end / (1024 ** 3)
+                    res = {
+                        "ok": False,
+                        "reason": f"File bi cut/thieu du lieu ({have_gb:.2f}/{need_gb:.2f} GiB, tensor '{bad_name}' vuot kich thuoc file)",
+                        "size_bytes": fsize,
+                        "required_bytes": max_end,
+                    }
+                else:
+                    res = {"ok": True, "reason": "OK", "size_bytes": fsize, "required_bytes": max_end}
+        except Exception as e:
+            res = {"ok": False, "reason": f"Loi kiem tra GGUF: {e}", "size_bytes": fsize, "required_bytes": 0}
+
+    with _GGUF_INTEGRITY_LOCK:
+        if len(_GGUF_INTEGRITY_CACHE) > 256:
+            _GGUF_INTEGRITY_CACHE.clear()
+        _GGUF_INTEGRITY_CACHE[key] = res
+    return dict(res)
+
+
+def extract_hf_repo_from_url(raw_url: str) -> tuple:
+    """Tach (repo_id, rfilename) tu link tai HuggingFace /resolve/.../*.gguf."""
+    u = str(raw_url or "").strip().split("?")[0].split("#")[0]
+    m = re.match(r"^https?://(?:www\.)?huggingface\.co/([^/]+/[^/]+)/(?:resolve|blob)/[^/]+/(.+)$", u, re.IGNORECASE)
+    if not m:
+        return "", ""
+    return m.group(1), urllib.parse.unquote(m.group(2))
+
+
 def normalize_model_download_url(raw_url: str, custom_filename: str = "") -> tuple:
     """
     Chuan hoa & KIEM TRA NGHIEM NGAT link tai model:
@@ -719,9 +892,13 @@ def download_model_worker(
 
         if os.path.getsize(part_path) < 4:
             raise ValueError("File tai ve rong (0 byte).")
-        with open(part_path, "rb") as chk:
-            if chk.read(4) != b"GGUF":
-                raise ValueError("File tai ve khong dung dinh dang GGUF.")
+        if total_bytes > 0 and done_bytes < total_bytes:
+            have_gb = round(done_bytes / (1024 ** 3), 2)
+            need_gb = round(total_bytes / (1024 ** 3), 2)
+            raise ValueError(f"Ket noi bi ngat giua chung ({have_gb}/{need_gb} GiB). Da giu nguyen file .part de bam 'Tai tiep'!")
+        gguf_chk = validate_gguf_integrity(part_path)
+        if not gguf_chk.get("ok"):
+            raise ValueError(f"File tai ve chua day du/bi loi ({gguf_chk.get('reason', 'GGUF loi')}). Da giu nguyen file .part de tai tiep!")
         os.replace(part_path, dest_path)
         size_gb = round(os.path.getsize(dest_path) / (1024 ** 3), 2)
         _upd(
@@ -1364,14 +1541,15 @@ def start_download_scheduler_loop(state: dict, state_lock=None, on_complete=None
                         def _after():
                             try:
                                 dest_f = os.path.join(pick["target_dir"], pick["filename"])
-                                for sym_name in (pick.get("post_symlinks") or []):
-                                    sym_path = os.path.join(pick["target_dir"], sym_name)
-                                    try:
-                                        if os.path.islink(sym_path) or os.path.exists(sym_path):
-                                            os.remove(sym_path)
-                                        os.symlink(dest_f, sym_path)
-                                    except Exception:
-                                        pass
+                                if os.path.isfile(dest_f) and validate_gguf_integrity(dest_f).get("ok"):
+                                    for sym_name in (pick.get("post_symlinks") or []):
+                                        sym_path = os.path.join(pick["target_dir"], sym_name)
+                                        try:
+                                            if os.path.islink(sym_path) or os.path.exists(sym_path):
+                                                os.remove(sym_path)
+                                            os.symlink(dest_f, sym_path)
+                                        except Exception:
+                                            pass
                             except Exception:
                                 pass
                             if on_complete:

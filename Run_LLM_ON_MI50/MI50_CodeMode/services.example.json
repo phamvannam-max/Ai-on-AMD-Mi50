@@ -1,0 +1,26 @@
+{
+  "services": {
+    "demo_echo": {
+      "base_url": "http://127.0.0.1:8090",
+      "description": "Dich vu kiem thu noi bo (tra lai JSON mau, khong can API Key that).",
+      "auth_header": "",
+      "auth_prefix": "",
+      "secret_env": "",
+      "endpoints": [
+        "GET /internal-health -> {ok, service}"
+      ]
+    },
+    "example_erp": {
+      "base_url": "https://api.example.com",
+      "description": "Mau khai bao API noi bo/ERP (doi URL & dien REAL_API_KEY trong ~/.mi50_codemode_secrets.env).",
+      "auth_header": "Authorization",
+      "auth_prefix": "Bearer ",
+      "secret_env": "EXAMPLE_ERP_API_KEY",
+      "enabled": false,
+      "endpoints": [
+        "GET /v1/orders?date=YYYY-MM-DD -> danh sach don hang JSON",
+        "GET /v1/orders/{id} -> chi tiet don hang"
+      ]
+    }
+  }
+}

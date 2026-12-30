@@ -106,7 +106,7 @@ func (s *secretState) load() (string, string) {
 
 func setCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-MI50-CodeMode, X-MI50-CodeMode-Strategy, X-MI50-Job-Id")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 }
 
@@ -250,6 +250,91 @@ func doLlamaChatPost(r *http.Request, llamaBase string, outBody []byte) (*http.R
 	return nil, lastErr
 }
 
+func shouldRouteCodeMode(r *http.Request, modelName string, payload map[string]any) bool {
+	if r != nil {
+		hdr := strings.ToLower(strings.TrimSpace(r.Header.Get("X-MI50-CodeMode")))
+		if hdr == "off" || hdr == "0" || hdr == "false" {
+			return false
+		}
+		if hdr == "on" || hdr == "1" || hdr == "true" {
+			return true
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(modelName), "local-gguf-codemode") {
+		return true
+	}
+	// Never hijack requests that already carry caller-defined tools (e.g. DeepSeek Harness)
+	if payload != nil {
+		if ts, ok := payload["tools"].([]any); ok && len(ts) > 0 {
+			return false
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	cfgPath := filepath.Join(home, ".mi50_codemode_config.json")
+	cfgRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		Enabled bool   `json:"enabled"`
+		Mode    string `json:"mode"`
+	}
+	if err := json.Unmarshal(cfgRaw, &cfg); err != nil || !cfg.Enabled || strings.ToLower(strings.TrimSpace(cfg.Mode)) != "auto" {
+		return false
+	}
+	svcPath := filepath.Join(home, ".mi50_codemode_services.json")
+	svcRaw, err := os.ReadFile(svcPath)
+	if err != nil {
+		return false
+	}
+	var svcDoc struct {
+		Services map[string]struct {
+			Enabled  *bool    `json:"enabled"`
+			Keywords []string `json:"keywords"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(svcRaw, &svcDoc); err != nil || len(svcDoc.Services) == 0 {
+		return false
+	}
+	msgs, _ := payload["messages"].([]any)
+	var lastUser strings.Builder
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m, ok := msgs[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, _ := m["role"].(string); role == "user" {
+			if txt, ok := m["content"].(string); ok {
+				lastUser.WriteString(strings.ToLower(txt))
+			}
+			break
+		}
+	}
+	q := lastUser.String()
+	if q == "" {
+		return false
+	}
+	for name, sc := range svcDoc.Services {
+		if sc.Enabled != nil && !*sc.Enabled {
+			continue
+		}
+		nm := strings.ToLower(strings.TrimSpace(name))
+		if len(nm) >= 3 && strings.Contains(q, nm) {
+			return true
+		}
+		for _, kw := range sc.Keywords {
+			k := strings.ToLower(strings.TrimSpace(kw))
+			if len(k) >= 3 && strings.Contains(q, k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func getCachedActiveRules() string {
 	home, _ := os.UserHomeDir()
 	fpath := filepath.Join(home, ".mi50_active_rules.md")
@@ -356,6 +441,62 @@ func handleDirectChat(w http.ResponseWriter, r *http.Request, llamaBase, pyBase 
 	modelName, _ := payload["model"].(string)
 	if modelName == "" {
 		modelName = "local-model"
+	}
+
+	// Code Mode smart route:
+	// - Explicit ON: model == "local-gguf-codemode" OR header X-MI50-CodeMode: on
+	// - Explicit OFF: header X-MI50-CodeMode: off
+	// - Auto mode (~/.mi50_codemode_config.json mode="auto"): chi kich hoat khi request KHONG co tools rieng
+	//   (bao ve DeepSeek Harness!) va noi dung khop ten service dang bat trong ~/.mi50_codemode_services.json.
+	if shouldRouteCodeMode(r, modelName, payload) {
+		cmURL := strings.TrimSpace(os.Getenv("MI50_CODEMODE_URL"))
+		if cmURL == "" {
+			cmURL = "http://127.0.0.1:8091"
+		}
+		upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(cmURL, "/")+"/v1/chat/completions", bytes.NewReader(rawBody))
+		if err != nil {
+			writeJSON(mw, http.StatusInternalServerError, map[string]any{"error": map[string]any{"message": err.Error(), "type": "codemode_error"}})
+			return
+		}
+		upReq.Header.Set("Content-Type", "application/json")
+		if strat := strings.TrimSpace(r.Header.Get("X-MI50-CodeMode-Strategy")); strat != "" {
+			upReq.Header.Set("X-MI50-CodeMode-Strategy", strat)
+		}
+		resp, err := llamaCli.Do(upReq)
+		if err != nil {
+			writeJSON(mw, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"message": "MI50 Code Mode (:8091) chua bat. Chay: bash ~/Run_LLM_ON_MI50/MI50_CodeMode/install_codemode.sh", "type": "codemode_unavailable"}})
+			return
+		}
+		defer resp.Body.Close()
+		setCORS(mw)
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			mw.Header().Set("Content-Type", ct)
+		} else if wantStream {
+			mw.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		} else {
+			mw.Header().Set("Content-Type", "application/json; charset=utf-8")
+		}
+		if wantStream {
+			mw.Header().Set("Cache-Control", "no-cache")
+			mw.Header().Set("X-Accel-Buffering", "no")
+		}
+		mw.WriteHeader(resp.StatusCode)
+		if wantStream {
+			buf := make([]byte, 4096)
+			for {
+				n, rerr := resp.Body.Read(buf)
+				if n > 0 {
+					_, _ = mw.Write(buf[:n])
+					mw.Flush()
+				}
+				if rerr != nil {
+					break
+				}
+			}
+			return
+		}
+		_, _ = io.Copy(mw, resp.Body)
+		return
 	}
 
 	if wantStream {
